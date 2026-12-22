@@ -1408,6 +1408,9 @@ PAL_ProcessEvent(
 #if PAL_HAS_TOUCH
    PAL_TouchRepeatCheck();
 #endif
+#ifdef PAL_ARPG_TEST
+   ARPG_TestPoll();
+#endif
 }
 
 VOID

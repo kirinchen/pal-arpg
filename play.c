@@ -55,6 +55,8 @@ PAL_GameUpdate(
       //
       if (gpGlobals->fEnteringScene)
       {
+         ARPG_Reset();
+
          //
          // Run the script for entering the scene
          //
@@ -104,7 +106,8 @@ PAL_GameUpdate(
                p->wCurrentFrameNum = 0;
             }
          }
-         else if (p->sState > 0 && p->wTriggerMode >= kTriggerTouchNear)
+         else if (p->sState > 0 && p->wTriggerMode >= kTriggerTouchNear &&
+            !ARPG_IsMob(wEventObjectID)) // ordinary monsters are fought on the map
          {
             //
             // This event object can be triggered without manually exploring
@@ -175,6 +178,11 @@ PAL_GameUpdate(
    {
       p = &gpGlobals->g.lprgEventObject[wEventObjectID - 1];
 
+      if (ARPG_OwnsEvent(wEventObjectID))
+      {
+         continue;
+      }
+
       if (p->sState > 0 && p->sVanishTime == 0)
       {
          WORD wScriptEntry = p->wAutoScript;
@@ -229,6 +237,15 @@ PAL_GameUpdate(
 
             wDir = (wDir + 1) % 4;
          }
+      }
+   }
+
+   if (fTrigger)
+   {
+      ARPG_Update();
+      if (gpGlobals->fEnteringScene)
+      {
+         return;
       }
    }
 
@@ -540,7 +557,14 @@ PAL_StartFrame(
    //
    // Update the positions and gestures of party members
    //
-   PAL_UpdateParty();
+   if (ARPG_PlayerBusy())
+   {
+      PAL_UpdatePartyGestures(FALSE);
+   }
+   else
+   {
+      PAL_UpdateParty();
+   }
 
    //
    // Update the scene
@@ -582,6 +606,13 @@ PAL_StartFrame(
       // Show the player status
       //
       PAL_PlayerStatus();
+   }
+   else if (ARPG_InCombat() && (g_InputState.dwKeyPress & (kKeySearch | kKeyAuto)))
+   {
+      //
+      // Attack
+      //
+      ARPG_PlayerAttack();
    }
    else if (g_InputState.dwKeyPress & kKeySearch)
    {

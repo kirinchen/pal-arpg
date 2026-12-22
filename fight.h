@@ -116,6 +116,13 @@ PAL_BattleSimulateMagic(
    WORD       wBaseDamage
 );
 
+SHORT
+PAL_CalcPhysicalAttackDamage(
+   WORD           wAttackStrength,
+   WORD           wDefense,
+   WORD           wAttackResistance
+);
+
 PAL_C_LINKAGE_END
 
 #endif

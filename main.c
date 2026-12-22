@@ -557,8 +557,13 @@ main(
    //
    // Show the trademark screen and splash screen
    //
-   PAL_TrademarkScreen();
-   PAL_SplashScreen();
+#ifdef PAL_ARPG_TEST
+   if (!ARPG_TestActive())
+#endif
+   {
+      PAL_TrademarkScreen();
+      PAL_SplashScreen();
+   }
 
    //
    // Run the main game routine

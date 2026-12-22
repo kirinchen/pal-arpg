@@ -1,0 +1,57 @@
+/* -*- mode: c; tab-width: 4; c-basic-offset: 4; c-file-style: "linux" -*- */
+//
+// Real-time on-map combat for SDLPAL.
+//
+// SDLPAL is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License, version 3
+// as published by the Free Software Foundation.
+//
+
+#ifndef ARPG_H
+#define ARPG_H
+
+#include "common.h"
+
+PAL_C_LINKAGE_BEGIN
+
+// TRUE unless the environment variable PAL_ARPG is "0".
+BOOL ARPG_Enabled(VOID);
+
+// Forget all active fights (scene change, game load).
+VOID ARPG_Reset(VOID);
+
+// TRUE if touching this event object starts an ordinary (non-boss, non-story)
+// battle, i.e. the fight can happen on the map instead.
+BOOL ARPG_IsMob(WORD wEventObjectID);
+
+// TRUE if the event object is currently replaced by enemies on the map.
+BOOL ARPG_OwnsEvent(WORD wEventObjectID);
+
+// One logic tick (one map frame, 100 ms).
+VOID ARPG_Update(VOID);
+
+BOOL ARPG_InCombat(VOID);
+BOOL ARPG_PlayerBusy(VOID);
+VOID ARPG_PlayerAttack(VOID);
+
+// Rendering hooks, called from scene.c.
+LPCBITMAPRLE ARPG_PlayerFrame(LPCBITMAPRLE lpDefault);
+VOID ARPG_AddSprites(VOID (*lpfnAdd)(LPCBITMAPRLE, int, int, int));
+VOID ARPG_DrawOverlay(VOID);
+
+// Position of the nearest living enemy on the map.
+BOOL ARPG_NearestEnemy(int *px, int *py, int *pDist);
+
+#ifdef PAL_ARPG_TEST
+BOOL ARPG_TestActive(VOID);
+BOOL ARPG_TestFrame(VOID);
+VOID ARPG_TestPoll(VOID);
+VOID ARPG_TestDump(VOID);
+#define ARPG_LOG(...) fprintf(stderr, "[arpg] " __VA_ARGS__)
+#else
+#define ARPG_LOG(...)
+#endif
+
+PAL_C_LINKAGE_END
+
+#endif

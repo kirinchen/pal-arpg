@@ -45,7 +45,11 @@ PAL_GameMain(
    //
    // Show the opening menu.
    //
+#ifdef PAL_ARPG_TEST
+   gpGlobals->bCurrentSaveSlot = ARPG_TestActive() ? 0 : (BYTE)PAL_OpeningMenu();
+#else
    gpGlobals->bCurrentSaveSlot = (BYTE)PAL_OpeningMenu();
+#endif
    gpGlobals->fInMainGame = TRUE;
 
    //
@@ -78,6 +82,13 @@ PAL_GameMain(
       // Set the time of the next frame.
       //
       dwTime = SDL_GetTicks() + FRAME_TIME;
+
+#ifdef PAL_ARPG_TEST
+      if (ARPG_TestFrame())
+      {
+         continue;
+      }
+#endif
 
       //
       // Run the main frame routine.

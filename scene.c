@@ -178,6 +178,18 @@ PAL_CalcCoverTiles(
 }
 
 static VOID
+PAL_AddSpriteWithCover(
+   LPCBITMAPRLE     lpSpriteFrame,
+   int              x,
+   int              y,
+   int              iLayer
+)
+{
+   PAL_AddSpriteToDraw(lpSpriteFrame, x, y, iLayer);
+   PAL_CalcCoverTiles(&g_rgSpriteToDraw[g_nSpriteToDraw - 1]);
+}
+
+static VOID
 PAL_SceneDrawSprites(
    VOID
 )
@@ -217,6 +229,11 @@ PAL_SceneDrawSprites(
          continue;
       }
 
+      if (i == 0)
+      {
+         lpBitmap = ARPG_PlayerFrame(lpBitmap);
+      }
+
       //
       // Add it to our array
       //
@@ -245,7 +262,7 @@ PAL_SceneDrawSprites(
       int              iFrame;
 
       if (lpEvtObj->sState == kObjStateHidden || lpEvtObj->sVanishTime > 0 ||
-         lpEvtObj->sState < 0)
+         lpEvtObj->sState < 0 || ARPG_OwnsEvent((WORD)i + 1))
       {
          continue;
       }
@@ -320,6 +337,11 @@ PAL_SceneDrawSprites(
       //
       PAL_CalcCoverTiles(&g_rgSpriteToDraw[g_nSpriteToDraw - 1]);
    }
+
+   //
+   // Enemies being fought on the map
+   //
+   ARPG_AddSprites(PAL_AddSpriteWithCover);
 
    //
    // All sprites are now in our array; sort them by their vertical positions.
@@ -495,6 +517,7 @@ PAL_MakeScene(
    // Step 3: Draw all the sprites.
    //
    PAL_SceneDrawSprites();
+   ARPG_DrawOverlay();
 
 #if PAL_DEBUG_SHOW_SEARCH_TRIGGER_RANGE
    //

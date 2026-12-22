@@ -50,6 +50,7 @@
 #include "battle.h"
 #include "fight.h"
 #include "play.h"
+#include "arpg.h"
 #include "game.h"
 #include "midi.h"
 #include "aviplay.h"
