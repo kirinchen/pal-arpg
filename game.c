@@ -76,7 +76,7 @@ PAL_GameMain(
       //
       // Wait for the time of one frame. Accept input here.
       //
-      PAL_DelayUntil(dwTime);
+      ARPG_SmoothWait(dwTime);
 
       //
       // Set the time of the next frame.

@@ -33,9 +33,18 @@ VOID ARPG_Update(VOID);
 BOOL ARPG_InCombat(VOID);
 BOOL ARPG_PlayerBusy(VOID);
 VOID ARPG_PlayerAttack(VOID);
+VOID ARPG_NextSpell(VOID);
+VOID ARPG_CastSpell(VOID);
+VOID ARPG_MoveAllies(VOID);
+
+// Smooth motion between logic ticks.
+VOID ARPG_SmoothBegin(VOID);
+VOID ARPG_SmoothBreak(VOID);
+BOOL ARPG_SmoothReady(VOID);
+VOID ARPG_SmoothWait(DWORD dwTime);
 
 // Rendering hooks, called from scene.c.
-LPCBITMAPRLE ARPG_PlayerFrame(LPCBITMAPRLE lpDefault);
+LPCBITMAPRLE ARPG_PartyFrame(int iMember, LPCBITMAPRLE lpDefault);
 VOID ARPG_AddSprites(VOID (*lpfnAdd)(LPCBITMAPRLE, int, int, int));
 VOID ARPG_DrawOverlay(VOID);
 

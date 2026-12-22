@@ -64,6 +64,10 @@ PAL_AddSpriteToDraw(
 
 --*/
 {
+   if (ARPG_Enabled() && g_nSpriteToDraw >= MAX_SPRITE_TO_DRAW)
+   {
+      return;
+   }
    assert(g_nSpriteToDraw < MAX_SPRITE_TO_DRAW);
 
    g_rgSpriteToDraw[g_nSpriteToDraw].lpSpriteFrame = lpSpriteFrame;
@@ -74,8 +78,9 @@ PAL_AddSpriteToDraw(
 }
 
 static VOID
-PAL_CalcCoverTiles(
-   SPRITE_TO_DRAW         *lpSpriteToDraw
+PAL_CalcCoverTilesAt(
+   SPRITE_TO_DRAW         *lpSpriteToDraw,
+   const int               sh
 )
 /*++
    Purpose:
@@ -98,7 +103,6 @@ PAL_CalcCoverTiles(
 
    const int       sx = PAL_X(gpGlobals->viewport) + PAL_X(lpSpriteToDraw->pos) - lpSpriteToDraw->iLayer/2;
    const int       sy = PAL_Y(gpGlobals->viewport) + PAL_Y(lpSpriteToDraw->pos) - lpSpriteToDraw->iLayer;
-   const int       sh = ((sx % 32) ? 1 : 0);
 
    const int       width = PAL_RLEGetWidth(lpSpriteToDraw->lpSpriteFrame);
    const int       height = PAL_RLEGetHeight(lpSpriteToDraw->lpSpriteFrame);
@@ -178,6 +182,28 @@ PAL_CalcCoverTiles(
 }
 
 static VOID
+PAL_CalcCoverTiles(
+   SPRITE_TO_DRAW         *lpSpriteToDraw
+)
+{
+   //
+   // Adding tiles moves on in the array, so work on a copy
+   //
+   SPRITE_TO_DRAW  sprite = *lpSpriteToDraw;
+   const int       sx = PAL_X(gpGlobals->viewport) + PAL_X(sprite.pos) - sprite.iLayer / 2;
+   const int       sh = ((sx % 32) ? 1 : 0);
+
+   PAL_CalcCoverTilesAt(&sprite, sh);
+   if (ARPG_Enabled())
+   {
+      //
+      // Sprites may stand between the half tiles while moving smoothly
+      //
+      PAL_CalcCoverTilesAt(&sprite, 1 - sh);
+   }
+}
+
+static VOID
 PAL_AddSpriteWithCover(
    LPCBITMAPRLE     lpSpriteFrame,
    int              x,
@@ -229,10 +255,7 @@ PAL_SceneDrawSprites(
          continue;
       }
 
-      if (i == 0)
-      {
-         lpBitmap = ARPG_PlayerFrame(lpBitmap);
-      }
+      lpBitmap = ARPG_PartyFrame(i, lpBitmap);
 
       //
       // Add it to our array

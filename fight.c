@@ -170,7 +170,7 @@ PAL_CalcBaseDamage(
    return sDamage;
 }
 
-static SHORT
+SHORT
 PAL_CalcMagicDamage(
    WORD             wMagicStrength,
    WORD             wDefense,

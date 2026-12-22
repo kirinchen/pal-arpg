@@ -3187,6 +3187,7 @@ PAL_RunTriggerScript(
    }
 
    g_fScriptSuccess = TRUE;
+   ARPG_SmoothBreak();
 
    //
    // Set the default dialog speed.

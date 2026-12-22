@@ -117,6 +117,16 @@ PAL_BattleSimulateMagic(
 );
 
 SHORT
+PAL_CalcMagicDamage(
+   WORD             wMagicStrength,
+   WORD             wDefense,
+   const WORD       rgwElementalResistance[NUM_MAGIC_ELEMENTAL],
+   WORD             wPoisonResistance,
+   WORD             wResistanceMultiplier,
+   WORD             wMagicID
+);
+
+SHORT
 PAL_CalcPhysicalAttackDamage(
    WORD           wAttackStrength,
    WORD           wDefense,

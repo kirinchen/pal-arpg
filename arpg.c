@@ -16,10 +16,13 @@
 
 #include "main.h"
 #include "arpg.h"
+#include <math.h>
 
 #define MAX_PACKS          4
 #define MAX_POPUPS         24
-#define MAX_FLIPPED        512
+#define MAX_FLIPPED        2048
+#define MAX_EFFECTS        24
+#define MAX_SMOOTH_EVENTS  8192
 
 // All distances are |dx| + 2 * |dy|, the same isometric metric play.c uses.
 #define AGGRO_RANGE        150
@@ -27,12 +30,16 @@
 #define ENEMY_REACH        48
 #define ENEMY_HIT_REACH    64
 #define PLAYER_REACH       84
+#define SPELL_RANGE        320
+#define ALLY_RANGE         280    // followers do not chase farther than this from the leader
 
 #define SWING_TICKS        4
 #define SWING_HIT_TICK     2     // ticks left when the blow lands
+#define CAST_TICKS         8
+#define CAST_FIRE_TICK     3     // ticks left when the spell goes off
 #define MAX_ATTACKERS      2     // enemies allowed to wind up at the same time
 
-typedef enum { kMobChase, kMobWindup, kMobRecover, kMobDying } MOBSTATE;
+typedef enum { kMobChase, kMobWindup, kMobCast, kMobRecover, kMobDying } MOBSTATE;
 
 typedef struct tagMOB
 {
@@ -41,6 +48,9 @@ typedef struct tagMOB
    LPSPRITE   lpSprite;
    int        iHP, iMaxHP;
    int        x, y;
+   int        px, py;       // position one tick ago
+   int        iTarget;      // party member it is after
+   BOOL       fMelee;       // decided on a physical attack
    MOBSTATE   state;
    int        iTimer;       // ticks left in the current state
    int        iWindup;      // total windup ticks
@@ -67,10 +77,44 @@ typedef struct tagPOPUP
    NUMCOLOR   color;
 } POPUP;
 
+typedef struct tagFIGHTER
+{
+   BOOL       fDetached;    // follower has left the formation; x, y are valid
+   int        x, y;
+   WORD       wDirection;
+   int        iWalk;
+   int        iSwing, iCast, iCooldown, iHurt;   // ticks left
+   WORD       wSpell;
+   BOOL       fFlip;
+} FIGHTER;
+
+typedef struct tagEFFECT
+{
+   LPSPRITE   lpSprite;
+   int        nFrame, iFire, iFrameMs, iTotal;   // iTotal = 0: unused
+   int        iMs;
+   int        x, y;
+   BOOL       fScreen;      // x, y are screen coordinates
+   WORD       wObject;
+   int        iMember, iStrength;
+   MOB       *lpTarget;     // NULL: every enemy in range
+   int        iTargetMember;
+   BOOL       fHit;         // damage already dealt
+} EFFECT;
+
 static PACK     g_rgPack[MAX_PACKS];
+static FIGHTER  g_rgFighter[MAX_PLAYABLE_PLAYER_ROLES];
+static EFFECT   g_rgEffect[MAX_EFFECTS];
+static LPSPRITE g_rgFireSprite[256];
+static WORD     g_wSpell, g_wSpellRole;
+static int      g_iSpellMember;
+static BOOL     g_fSmooth;
+static float    g_flAlpha = 1.0f;
+static int      g_nRedraw;    // frames drawn between ticks, for testing
+static PAL_POS  g_prevViewport;
+static int      g_rgPrevParty[MAX_PLAYABLE_PLAYER_ROLES][2];
+static WORD     g_rgPrevEvent[MAX_SMOOTH_EVENTS][2];
 static POPUP    g_rgPopup[MAX_POPUPS];
-static int      g_iSwing;
-static BOOL     g_fSwingFlip;
 static LPSPRITE g_rgEnemySprite[1024];
 static LPSPRITE g_rgPlayerSprite[256];
 static struct { LPCBITMAPRLE lpSrc; LPBYTE lpDst; } g_rgFlipped[MAX_FLIPPED];
@@ -78,7 +122,42 @@ static int      g_nFlipped;
 
 static int PartyX(VOID) { return PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset); }
 static int PartyY(VOID) { return PAL_Y(gpGlobals->viewport) + PAL_Y(gpGlobals->partyoffset); }
+static WORD Role(int i) { return gpGlobals->rgParty[i].wPlayerRole; }
+static BOOL Standing(int i) { return gpGlobals->g.PlayerRoles.rgwHP[Role(i)] > 0; }
 static int Dist(int x1, int y1, int x2, int y2) { return abs(x1 - x2) + abs(y1 - y2) * 2; }
+
+static WORD
+DirTo(
+   int        dx,
+   int        dy
+)
+{
+   return (dx > 0) ? (dy > 0 ? kDirEast : kDirNorth) : (dy > 0 ? kDirSouth : kDirWest);
+}
+
+static int
+FighterX(
+   int        i
+)
+{
+   if (i == 0)
+   {
+      return PartyX();
+   }
+   return g_rgFighter[i].fDetached ? g_rgFighter[i].x : gpGlobals->rgParty[i].x + PAL_X(gpGlobals->viewport);
+}
+
+static int
+FighterY(
+   int        i
+)
+{
+   if (i == 0)
+   {
+      return PartyY();
+   }
+   return g_rgFighter[i].fDetached ? g_rgFighter[i].y : gpGlobals->rgParty[i].y + PAL_Y(gpGlobals->viewport);
+}
 
 BOOL
 ARPG_Enabled(
@@ -101,7 +180,8 @@ ARPG_Reset(
 {
    memset(g_rgPack, 0, sizeof(g_rgPack));
    memset(g_rgPopup, 0, sizeof(g_rgPopup));
-   g_iSwing = 0;
+   memset(g_rgFighter, 0, sizeof(g_rgFighter));
+   memset(g_rgEffect, 0, sizeof(g_rgEffect));
 }
 
 //
@@ -145,10 +225,10 @@ EnemySprite(
 
 static LPSPRITE
 PlayerSprite(
-   VOID
+   int        iMember
 )
 {
-   WORD s = PAL_GetPlayerBattleSprite(gpGlobals->rgParty[0].wPlayerRole);
+   WORD s = PAL_GetPlayerBattleSprite(gpGlobals->rgParty[iMember].wPlayerRole);
 
    if (s >= sizeof(g_rgPlayerSprite) / sizeof(g_rgPlayerSprite[0]))
    {
@@ -380,7 +460,7 @@ ARPG_PlayerBusy(
    VOID
 )
 {
-   return g_iSwing > 0;
+   return g_rgFighter[0].iSwing > 0 || g_rgFighter[0].iCast > 0 || (ARPG_InCombat() && !Standing(0));
 }
 
 static BOOL
@@ -392,7 +472,9 @@ Alive(
 }
 
 static MOB *
-Nearest(
+NearestTo(
+   int        x,
+   int        y,
    int       *pDist
 )
 {
@@ -404,7 +486,7 @@ Nearest(
       for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
       {
          MOB *m = &g_rgPack[i].rgMob[j];
-         if (Alive(m) && (d = Dist(m->x, m->y, PartyX(), PartyY())) < bd)
+         if (Alive(m) && (d = Dist(m->x, m->y, x, y)) < bd)
          {
             bd = d;
             best = m;
@@ -413,6 +495,34 @@ Nearest(
    }
    *pDist = bd;
    return best;
+}
+
+static MOB *
+Nearest(
+   int       *pDist
+)
+{
+   return NearestTo(PartyX(), PartyY(), pDist);
+}
+
+//
+// A pack goes away: spells in flight must not point into it.
+//
+static VOID
+ForgetTargets(
+   PACK      *pack
+)
+{
+   int i;
+   for (i = 0; i < MAX_EFFECTS; i++)
+   {
+      MOB *t = g_rgEffect[i].lpTarget;
+      if (t >= pack->rgMob && t < pack->rgMob + MAX_ENEMIES_IN_TEAM)
+      {
+         g_rgEffect[i].lpTarget = NULL;
+         g_rgEffect[i].fHit = TRUE;
+      }
+   }
 }
 
 BOOL
@@ -476,6 +586,8 @@ Spawn(
             break;
          }
       }
+      m->px = m->x;
+      m->py = m->y;
       m->state = kMobChase;
       m->iCooldown = 4 + n * 3;
       m->fUsed = TRUE;
@@ -537,9 +649,15 @@ FinishPack(
             PAL_AddMagic(w, m.wMagic);
          }
       }
+   }
+
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      WORD    w = Role(i);
 
       //
-      // The original recovers half of what is missing after each battle.
+      // The original recovers half of what is missing after each battle,
+      // including members who fell.
       //
       gpGlobals->g.PlayerRoles.rgwHP[w] +=
          (gpGlobals->g.PlayerRoles.rgwMaxHP[w] - gpGlobals->g.PlayerRoles.rgwHP[w]) / 2;
@@ -557,17 +675,56 @@ FinishPack(
 static VOID
 HitMob(
    PACK      *pack,
-   MOB       *m
+   MOB       *m,
+   int        iDamage,
+   BOOL       fCritical,
+   int        iFromX
 )
 {
-   WORD    w = gpGlobals->rgParty[0].wPlayerRole;
+   int x = m->x + ((m->x >= iFromX) ? 8 : -8);
+
+   if (iDamage <= 0)
+   {
+      iDamage = 1;
+   }
+   m->iHP -= iDamage;
+   m->iHurt = 2;
+   if (fCritical && (m->state == kMobWindup || m->state == kMobCast))
+   {
+      m->state = kMobRecover;   // critical hits interrupt
+      m->iTimer = 3;
+   }
+   if (!PAL_CheckObstacle(PAL_XY(x, m->y), FALSE, 0))
+   {
+      m->x = x;
+   }
+   AddPopup(m->x, m->y - 44, iDamage, fCritical ? kNumColorYellow : kNumColorBlue);
+
+   if (m->iHP <= 0)
+   {
+      m->state = kMobDying;
+      m->iTimer = 5;
+      pack->iExp += m->e.wExp;
+      pack->iCash += m->e.wCash;
+      AUDIO_PlaySound(m->e.wDeathSound);
+   }
+}
+
+//
+// Same numbers as kBattleActionAttack in fight.c
+//
+static VOID
+PhysicalHit(
+   PACK      *pack,
+   MOB       *m,
+   int        iMember
+)
+{
+   WORD    w = Role(iMember);
    WORD    def = m->e.wDefense + (m->e.wLevel + 6) * 4;
-   int     iDamage, dx, x;
+   int     iDamage;
    BOOL    fCritical = FALSE;
 
-   //
-   // Same numbers as kBattleActionAttack in fight.c
-   //
    iDamage = PAL_CalcPhysicalAttackDamage(PAL_GetPlayerAttackStrength(w), def, m->e.wPhysicalResistance);
    iDamage += RandomLong(1, 2);
    if (RandomLong(0, 5) == 0 || gpGlobals->rgPlayerStatus[w][kStatusBravery] > 0)
@@ -581,53 +738,54 @@ HitMob(
       fCritical = TRUE;
    }
    iDamage = (int)(iDamage * RandomFloat(1, 1.125));
+   HitMob(pack, m, iDamage, fCritical, FighterX(iMember));
+   ARPG_LOG("member %d hits %d%s, enemy hp=%d\n", iMember, iDamage, fCritical ? " crit" : "", m->iHP);
+}
+
+static VOID
+HurtMember(
+   int        iMember,
+   int        iDamage
+)
+{
+   WORD    w = Role(iMember);
+
    if (iDamage <= 0)
    {
       iDamage = 1;
    }
-
-   m->iHP -= iDamage;
-   m->iHurt = 2;
-   if (m->state == kMobWindup && fCritical)
+   if (iDamage > gpGlobals->g.PlayerRoles.rgwHP[w])
    {
-      m->state = kMobRecover;   // critical hits interrupt
-      m->iTimer = 3;
+      iDamage = gpGlobals->g.PlayerRoles.rgwHP[w];
    }
-   dx = (m->x >= PartyX()) ? 8 : -8;
-   x = m->x + dx;
-   if (!PAL_CheckObstacle(PAL_XY(x, m->y), FALSE, 0))
-   {
-      m->x = x;
-   }
-   AddPopup(m->x, m->y - 44, iDamage, fCritical ? kNumColorYellow : kNumColorBlue);
-   ARPG_LOG("player hits %d%s, enemy hp=%d\n", iDamage, fCritical ? " crit" : "", m->iHP);
+   gpGlobals->g.PlayerRoles.rgwHP[w] -= iDamage;
+   g_rgFighter[iMember].iHurt = 2;
+   AddPopup(FighterX(iMember), FighterY(iMember) - 50, iDamage, kNumColorCyan);
+   ARPG_LOG("member %d takes %d, hp=%d\n", iMember, iDamage, gpGlobals->g.PlayerRoles.rgwHP[w]);
 
-   if (m->iHP <= 0)
+   if (gpGlobals->g.PlayerRoles.rgwHP[w] == 0)
    {
-      m->state = kMobDying;
-      m->iTimer = 5;
-      pack->iExp += m->e.wExp;
-      pack->iCash += m->e.wCash;
-      AUDIO_PlaySound(m->e.wDeathSound);
+      AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwDeathSound[w]);
+      g_rgFighter[iMember].iSwing = g_rgFighter[iMember].iCast = 0;
    }
 }
 
+//
+// Same numbers as the physical attack in PAL_BattleEnemyPerformAction
+//
 static VOID
-HitPlayer(
+MobHit(
    MOB       *m
 )
 {
-   WORD    w = gpGlobals->rgParty[0].wPlayerRole;
+   WORD    w = Role(m->iTarget);
    int     str = (SHORT)m->e.wAttackStrength + (m->e.wLevel + 6) * 6;
    int     iDamage;
 
-   //
-   // Same numbers as the physical attack in PAL_BattleEnemyPerformAction
-   //
    if (RandomLong(0, 16) >= 10)
    {
       AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwCoverSound[w]);
-      ARPG_LOG("player blocks\n");
+      ARPG_LOG("member %d blocks\n", m->iTarget);
       return;
    }
    if (str < 0)
@@ -640,18 +798,459 @@ HitPlayer(
    {
       iDamage /= 2;
    }
-   if (iDamage <= 0)
-   {
-      iDamage = 1;
-   }
-   if (iDamage > gpGlobals->g.PlayerRoles.rgwHP[w])
-   {
-      iDamage = gpGlobals->g.PlayerRoles.rgwHP[w];
-   }
-   gpGlobals->g.PlayerRoles.rgwHP[w] -= iDamage;
    AUDIO_PlaySound(m->e.wCallSound);
-   AddPopup(PartyX(), PartyY() - 50, iDamage, kNumColorCyan);
-   ARPG_LOG("enemy hits %d, player hp=%d\n", iDamage, gpGlobals->g.PlayerRoles.rgwHP[w]);
+   HurtMember(m->iTarget, iDamage);
+}
+
+//
+// ---- Spells ----
+//
+static LPMAGIC
+MagicOf(
+   WORD       wObject
+)
+{
+   return &gpGlobals->g.lprgMagic[gpGlobals->g.rgObject[wObject].magic.wMagicNumber];
+}
+
+//
+// Damage spells whose scripts do nothing that needs the battle screen.
+// Summons, trances and per-turn statuses are not supported on the map.
+//
+static BOOL
+IsAttackSpell(
+   WORD       wObject
+)
+{
+   LPMAGIC         g = MagicOf(wObject);
+   LPSCRIPTENTRY   s = &gpGlobals->g.lprgScriptEntry[gpGlobals->g.rgObject[wObject].magic.wScriptOnUse];
+
+   if (g->wType > kMagicTypeAttackField || (SHORT)g->wBaseDamage <= 0 ||
+      gpGlobals->g.rgObject[wObject].magic.wScriptOnSuccess != 0)
+   {
+      return FALSE;
+   }
+   // use script: none, pay cash (1e), shake (35) or blow (6b)
+   return gpGlobals->g.rgObject[wObject].magic.wScriptOnUse == 0 ||
+      (s[1].wOperation == 0 && (s->wOperation == 0x001E || s->wOperation == 0x0035 || s->wOperation == 0x006B));
+}
+
+static BOOL
+IsHealSpell(
+   WORD       wObject
+)
+{
+   LPMAGIC     g = MagicOf(wObject);
+   OBJECT     *o = &gpGlobals->g.rgObject[wObject];
+
+   return (g->wType == kMagicTypeApplyToPlayer || g->wType == kMagicTypeApplyToParty) &&
+      o->magic.wScriptOnUse == 0 && o->magic.wScriptOnSuccess != 0 &&
+      gpGlobals->g.lprgScriptEntry[o->magic.wScriptOnSuccess].wOperation == 0x001B;
+}
+
+//
+// Walk the list of (member, spell) pairs. Returns FALSE when there is none.
+//
+static BOOL
+SelectSpell(
+   BOOL       fNext
+)
+{
+   int    i, j, iFirstMember = -1;
+   WORD   wFirst = 0;
+   BOOL   fPassed = FALSE;
+
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      for (j = 0; j < MAX_PLAYER_MAGICS; j++)
+      {
+         WORD wObject = gpGlobals->g.PlayerRoles.rgwMagic[j][Role(i)];
+         if (wObject == 0 || !Standing(i) || (!IsAttackSpell(wObject) && !IsHealSpell(wObject)))
+         {
+            continue;
+         }
+         if (Role(i) == g_wSpellRole && wObject == g_wSpell)
+         {
+            if (!fNext)
+            {
+               g_iSpellMember = i;
+               return TRUE;
+            }
+            fPassed = TRUE;
+            continue;
+         }
+         if (fPassed)
+         {
+            g_iSpellMember = i;
+            g_wSpellRole = Role(i);
+            g_wSpell = wObject;
+            return TRUE;
+         }
+         if (iFirstMember < 0)
+         {
+            iFirstMember = i;
+            wFirst = wObject;
+         }
+      }
+   }
+   if (iFirstMember >= 0)
+   {
+      g_iSpellMember = iFirstMember;
+      g_wSpellRole = Role(iFirstMember);
+      g_wSpell = wFirst;
+      return TRUE;
+   }
+   if (!fPassed)
+   {
+      g_wSpell = 0;
+   }
+   return fPassed;
+}
+
+static VOID
+AddEffect(
+   WORD       wObject,
+   int        x,
+   int        y,
+   int        iMember,      // caster, or -1 when cast by an enemy
+   int        str,
+   MOB       *target,
+   int        iTargetMember,
+   BOOL       fCarryDamage
+)
+{
+   LPMAGIC   g = MagicOf(wObject);
+   LPSPRITE  lp;
+   int       i, n;
+
+   if (g->wEffect >= sizeof(g_rgFireSprite) / sizeof(g_rgFireSprite[0]))
+   {
+      return;
+   }
+   if (g_rgFireSprite[g->wEffect] == NULL)
+   {
+      g_rgFireSprite[g->wEffect] = LoadSprite(gpGlobals->f.fpFIRE, g->wEffect);
+   }
+   lp = g_rgFireSprite[g->wEffect];
+
+   for (i = 0; i < MAX_EFFECTS && g_rgEffect[i].iTotal > 0; i++);
+   if (i == MAX_EFFECTS)
+   {
+      if (!fCarryDamage)
+      {
+         return;
+      }
+      i = 0;
+   }
+   n = (lp != NULL) ? PAL_SpriteGetNumFrames(lp) : 1;
+   memset(&g_rgEffect[i], 0, sizeof(EFFECT));
+   g_rgEffect[i].lpSprite = lp;
+   g_rgEffect[i].nFrame = n;
+   g_rgEffect[i].iFire = (g->wFireDelay < n) ? g->wFireDelay : 0;
+   g_rgEffect[i].iFrameMs = (g->wSpeed + 5) * 10;
+   if (g_rgEffect[i].iFrameMs < 20)
+   {
+      g_rgEffect[i].iFrameMs = 20;
+   }
+   g_rgEffect[i].iTotal = n;
+   if ((SHORT)g->wEffectTimes > 0)
+   {
+      g_rgEffect[i].iTotal += (n - g_rgEffect[i].iFire) * (SHORT)g->wEffectTimes;
+   }
+   g_rgEffect[i].x = x + (SHORT)g->wXOffset;
+   g_rgEffect[i].y = y + (SHORT)g->wYOffset;
+   g_rgEffect[i].fScreen = (g->wType == kMagicTypeAttackField);
+   g_rgEffect[i].wObject = wObject;
+   g_rgEffect[i].iMember = iMember;
+   g_rgEffect[i].iStrength = str;
+   g_rgEffect[i].lpTarget = target;
+   g_rgEffect[i].iTargetMember = iTargetMember;
+   g_rgEffect[i].fHit = !fCarryDamage;
+}
+
+//
+// An attack spell takes effect: place the animation, damage follows later.
+//
+static VOID
+LaunchAttack(
+   WORD       wObject,
+   int        iMember,
+   MOB       *caster,
+   MOB       *target
+)
+{
+   LPMAGIC   g = MagicOf(wObject);
+   int       i, j, n = 0, sx = 0, sy = 0, str;
+
+   if (iMember >= 0)
+   {
+      str = PAL_GetPlayerMagicStrength(Role(iMember));
+   }
+   else
+   {
+      str = (SHORT)caster->e.wMagicStrength + (caster->e.wLevel + 6) * 6;
+      if (str < 0)
+      {
+         str = 0;
+      }
+   }
+   AUDIO_PlaySound(g->wSound);
+
+   if (g->wType == kMagicTypeNormal)
+   {
+      if (iMember >= 0)
+      {
+         AddEffect(wObject, target->x, target->y, iMember, str, target, 0, TRUE);
+      }
+      else
+      {
+         AddEffect(wObject, FighterX(caster->iTarget), FighterY(caster->iTarget), -1, str, NULL, caster->iTarget, TRUE);
+      }
+      return;
+   }
+
+   if (g->wType == kMagicTypeAttackField)
+   {
+      AddEffect(wObject, 160, 200, iMember, str, NULL, -1, TRUE);   // covers the screen
+      return;
+   }
+
+   if (iMember >= 0)
+   {
+      for (i = 0; i < MAX_PACKS; i++)
+      {
+         for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
+         {
+            MOB *m = &g_rgPack[i].rgMob[j];
+            if (Alive(m) && Dist(m->x, m->y, PartyX(), PartyY()) <= SPELL_RANGE)
+            {
+               if (g->wType == kMagicTypeAttackAll)
+               {
+                  AddEffect(wObject, m->x, m->y, iMember, str, NULL, -1, n == 0);
+               }
+               sx += m->x;
+               sy += m->y;
+               n++;
+            }
+         }
+      }
+   }
+   else
+   {
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         if (Standing(i))
+         {
+            if (g->wType == kMagicTypeAttackAll)
+            {
+               AddEffect(wObject, FighterX(i), FighterY(i), -1, str, NULL, -1, n == 0);
+            }
+            sx += FighterX(i);
+            sy += FighterY(i);
+            n++;
+         }
+      }
+   }
+   if (g->wType == kMagicTypeAttackWhole && n > 0)
+   {
+      AddEffect(wObject, sx / n, sy / n, iMember, str, NULL, -1, TRUE);
+   }
+}
+
+static VOID
+SpellDamage(
+   EFFECT    *fx
+)
+{
+   LPMAGIC   g = MagicOf(fx->wObject);
+   int       i, j;
+
+   if (g->wShake > 0)
+   {
+      VIDEO_ShakeScreen(g->wShake, 3);
+   }
+
+   if (fx->iMember >= 0)
+   {
+      for (i = 0; i < MAX_PACKS; i++)
+      {
+         for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
+         {
+            MOB   *m = &g_rgPack[i].rgMob[j];
+            int    d;
+            if (!Alive(m) || (fx->lpTarget != NULL && fx->lpTarget != m) ||
+               (fx->lpTarget == NULL && Dist(m->x, m->y, PartyX(), PartyY()) > SPELL_RANGE))
+            {
+               continue;
+            }
+            d = PAL_CalcMagicDamage(fx->iStrength, m->e.wDefense + (m->e.wLevel + 6) * 4,
+               m->e.wElemResistance, m->e.wPoisonResistance, 1, fx->wObject);
+            HitMob(&g_rgPack[i], m, d, FALSE, FighterX(fx->iMember));
+            ARPG_LOG("spell %d hits %d, enemy hp=%d\n", fx->wObject, d, m->iHP);
+         }
+      }
+      return;
+   }
+
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      WORD   rgwRes[NUM_MAGIC_ELEMENTAL], w = Role(i);
+      int    d;
+      if (!Standing(i) || (fx->iTargetMember >= 0 && fx->iTargetMember != i))
+      {
+         continue;
+      }
+      for (j = 0; j < NUM_MAGIC_ELEMENTAL; j++)
+      {
+         rgwRes[j] = 100 + PAL_GetPlayerElementalResistance(w, j);
+      }
+      d = PAL_CalcMagicDamage(fx->iStrength, PAL_GetPlayerDefense(w), rgwRes,
+         100 + PAL_GetPlayerPoisonResistance(w), 20, fx->wObject);
+      d /= ((gpGlobals->rgPlayerStatus[w][kStatusProtect] > 0) ? 2 : 1) + (RandomLong(0, 2) == 0 ? 1 : 0);
+      ARPG_LOG("enemy spell %d\n", fx->wObject);
+      HurtMember(i, d);
+   }
+}
+
+static VOID
+UpdateEffects(
+   VOID
+)
+{
+   int i;
+   for (i = 0; i < MAX_EFFECTS; i++)
+   {
+      EFFECT *fx = &g_rgEffect[i];
+      if (fx->iTotal <= 0)
+      {
+         continue;
+      }
+      fx->iMs += FRAME_TIME;
+      if (!fx->fHit && fx->iMs >= fx->iTotal * fx->iFrameMs * 6 / 10)
+      {
+         fx->fHit = TRUE;
+         SpellDamage(fx);
+      }
+      if (fx->iMs >= fx->iTotal * fx->iFrameMs)
+      {
+         fx->iTotal = 0;
+      }
+   }
+}
+
+VOID
+ARPG_NextSpell(
+   VOID
+)
+{
+   if (SelectSpell(TRUE))
+   {
+      ARPG_LOG("selected spell %d of member %d\n", g_wSpell, g_iSpellMember);
+   }
+}
+
+VOID
+ARPG_CastSpell(
+   VOID
+)
+{
+   FIGHTER  *f;
+   int       d;
+
+   if (!SelectSpell(FALSE))
+   {
+      return;
+   }
+   f = &g_rgFighter[g_iSpellMember];
+   if (f->iSwing > 0 || f->iCast > 0 ||
+      gpGlobals->g.PlayerRoles.rgwMP[g_wSpellRole] < MagicOf(g_wSpell)->wCostMP ||
+      (IsAttackSpell(g_wSpell) && (Nearest(&d) == NULL || d > SPELL_RANGE)))
+   {
+      return;
+   }
+   f->wSpell = g_wSpell;
+   f->iCast = CAST_TICKS;
+   AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwMagicSound[g_wSpellRole]);
+}
+
+static VOID
+FinishCast(
+   int        iMember
+)
+{
+   FIGHTER  *f = &g_rgFighter[iMember];
+   OBJECT   *o = &gpGlobals->g.rgObject[f->wSpell];
+   LPMAGIC   g = MagicOf(f->wSpell);
+   WORD      w = Role(iMember);
+   int       i, d;
+
+   if (IsAttackSpell(f->wSpell))
+   {
+      MOB *m = Nearest(&d);
+      if (m == NULL || d > SPELL_RANGE)
+      {
+         return;
+      }
+      if (o->magic.wScriptOnUse != 0)
+      {
+         o->magic.wScriptOnUse = PAL_RunTriggerScript(o->magic.wScriptOnUse, w);
+         if (!g_fScriptSuccess)
+         {
+            return;
+         }
+      }
+      LaunchAttack(f->wSpell, iMember, NULL, m);
+   }
+   else
+   {
+      int   rgOld[MAX_PLAYABLE_PLAYER_ROLES], iBest = iMember;
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         LPPLAYERROLES r = &gpGlobals->g.PlayerRoles;
+         rgOld[i] = r->rgwHP[Role(i)];
+         if (Standing(i) && (int)r->rgwHP[Role(i)] * r->rgwMaxHP[Role(iBest)] <
+            (int)r->rgwHP[Role(iBest)] * r->rgwMaxHP[Role(i)])
+         {
+            iBest = i;   // the most wounded
+         }
+      }
+      o->magic.wScriptOnSuccess = PAL_RunTriggerScript(o->magic.wScriptOnSuccess, Role(iBest));
+      if (!g_fScriptSuccess)
+      {
+         return;   // nobody needs healing, no MP spent
+      }
+      AUDIO_PlaySound(g->wSound);
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         d = gpGlobals->g.PlayerRoles.rgwHP[Role(i)] - rgOld[i];
+         if (d > 0)
+         {
+            AddPopup(FighterX(i), FighterY(i) - 50, d, kNumColorYellow);
+            AddEffect(f->wSpell, FighterX(i), FighterY(i), iMember, 0, NULL, -1, FALSE);
+            ARPG_LOG("member %d heals member %d by %d\n", iMember, i, d);
+         }
+      }
+   }
+
+   ARPG_LOG("member %d casts %d, mp %d -> %d\n", iMember, f->wSpell,
+      gpGlobals->g.PlayerRoles.rgwMP[w], gpGlobals->g.PlayerRoles.rgwMP[w] - g->wCostMP);
+   gpGlobals->g.PlayerRoles.rgwMP[w] -= g->wCostMP;
+}
+
+//
+// ---- Party members ----
+//
+static VOID
+StartSwing(
+   int        iMember,
+   MOB       *m
+)
+{
+   FIGHTER *f = &g_rgFighter[iMember];
+   f->fFlip = (m != NULL) ? (m->x > FighterX(iMember)) :
+      (gpGlobals->wPartyDirection == kDirNorth || gpGlobals->wPartyDirection == kDirEast);
+   f->iSwing = SWING_TICKS;
+   AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwAttackSound[Role(iMember)]);
 }
 
 VOID
@@ -659,55 +1258,205 @@ ARPG_PlayerAttack(
    VOID
 )
 {
-   WORD    w = gpGlobals->rgParty[0].wPlayerRole;
    int     d;
-   MOB    *m;
+   MOB    *m = Nearest(&d);
 
-   if (g_iSwing > 0)
+   if (ARPG_PlayerBusy())
    {
       return;
    }
-   m = Nearest(&d);
    if (m != NULL && d <= PLAYER_REACH * 2)
    {
-      int dx = m->x - PartyX(), dy = m->y - PartyY();
-      gpGlobals->wPartyDirection = (dx > 0) ? (dy > 0 ? kDirEast : kDirNorth) : (dy > 0 ? kDirSouth : kDirWest);
+      gpGlobals->wPartyDirection = DirTo(m->x - PartyX(), m->y - PartyY());
    }
-   g_fSwingFlip = (gpGlobals->wPartyDirection == kDirNorth || gpGlobals->wPartyDirection == kDirEast);
-   g_iSwing = SWING_TICKS;
-   AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwAttackSound[w]);
+   else
+   {
+      m = NULL;
+   }
+   StartSwing(0, m);
 }
 
 static VOID
-UpdateSwing(
+UpdateFighters(
    VOID
 )
 {
-   int     i, j, d;
-   BOOL    fAll = PAL_PlayerCanAttackAll(gpGlobals->rgParty[0].wPlayerRole);
-   MOB    *near;
+   int i, p, j, d;
 
-   if (g_iSwing == 0 || --g_iSwing != SWING_HIT_TICK)
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
    {
-      return;
-   }
+      FIGHTER *f = &g_rgFighter[i];
 
-   AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwWeaponSound[gpGlobals->rgParty[0].wPlayerRole]);
-   near = Nearest(&d);
-   for (i = 0; i < MAX_PACKS; i++)
-   {
-      for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
+      if (f->iHurt > 0)
       {
-         MOB *m = &g_rgPack[i].rgMob[j];
-         if (Alive(m) && (m == near || fAll) &&
-            Dist(m->x, m->y, PartyX(), PartyY()) <= PLAYER_REACH)
+         f->iHurt--;
+      }
+      if (f->iCooldown > 0)
+      {
+         f->iCooldown--;
+      }
+      if (f->iCast > 0 && --f->iCast == CAST_FIRE_TICK && Standing(i))
+      {
+         FinishCast(i);
+      }
+      if (f->iSwing > 0 && --f->iSwing == SWING_HIT_TICK)
+      {
+         BOOL  fAll = PAL_PlayerCanAttackAll(Role(i));
+         MOB  *near = NearestTo(FighterX(i), FighterY(i), &d);
+         AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwWeaponSound[Role(i)]);
+         for (p = 0; p < MAX_PACKS; p++)
          {
-            HitMob(&g_rgPack[i], m);
+            for (j = 0; g_rgPack[p].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
+            {
+               MOB *m = &g_rgPack[p].rgMob[j];
+               if (Alive(m) && (m == near || fAll) &&
+                  Dist(m->x, m->y, FighterX(i), FighterY(i)) <= PLAYER_REACH)
+               {
+                  PhysicalHit(&g_rgPack[p], m, i);
+               }
+            }
          }
       }
    }
 }
 
+//
+// Where a follower belongs when nothing is going on (see PAL_UpdatePartyGestures).
+//
+static VOID
+Formation(
+   int        i,
+   int       *px,
+   int       *py
+)
+{
+   TRAIL  *t = &gpGlobals->rgTrail[1];
+
+   if (i == 2)
+   {
+      *px = t->x + ((t->wDirection == kDirEast || t->wDirection == kDirWest) ? -16 : 16);
+      *py = t->y + 8;
+   }
+   else
+   {
+      *px = t->x + ((t->wDirection == kDirWest || t->wDirection == kDirSouth) ? 16 : -16);
+      *py = t->y + ((t->wDirection == kDirWest || t->wDirection == kDirNorth) ? 8 : -8);
+   }
+   if (PAL_CheckObstacleWithRange(PAL_XY(*px, *py), TRUE, 0, TRUE))
+   {
+      *px = t->x;
+      *py = t->y;
+   }
+}
+
+//
+// Followers fight on their own: walk to the nearest enemy, strike, come back.
+// Called after the leader has moved.
+//
+VOID
+ARPG_MoveAllies(
+   VOID
+)
+{
+   int i, d;
+
+   if (!ARPG_Enabled())
+   {
+      return;
+   }
+
+   for (i = 1; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      FIGHTER *f = &g_rgFighter[i];
+      MOB     *m;
+      int      tx, ty, dx, dy, iStop = 0, iStep = 0, iFrames;
+
+      if (!f->fDetached)
+      {
+         if (!ARPG_InCombat())
+         {
+            continue;
+         }
+         f->x = gpGlobals->rgParty[i].x + PAL_X(gpGlobals->viewport);
+         f->y = gpGlobals->rgParty[i].y + PAL_Y(gpGlobals->viewport);
+         f->fDetached = TRUE;
+         f->iCooldown = 3 + i * 2;
+      }
+
+      Formation(i, &tx, &ty);
+      if (Dist(f->x, f->y, PartyX(), PartyY()) > 400)
+      {
+         f->x = tx;   // left behind
+         f->y = ty;
+      }
+
+      m = NearestTo(f->x, f->y, &d);
+      if (m != NULL && Dist(m->x, m->y, PartyX(), PartyY()) <= ALLY_RANGE)
+      {
+         tx = m->x;
+         ty = m->y;
+         iStop = PLAYER_REACH - 24;
+#ifdef PAL_ARPG_TEST
+         if (getenv("PAL_TEST_CAST") != NULL && *getenv("PAL_TEST_CAST") == 'o')
+         {
+            f->iCooldown = 9;
+         }
+#endif
+         if (Standing(i) && d <= PLAYER_REACH - 8 && f->iCooldown == 0 && f->iSwing == 0 && f->iCast == 0)
+         {
+            f->wDirection = DirTo(m->x - f->x, m->y - f->y);
+            StartSwing(i, m);
+            f->iCooldown = SWING_TICKS + 8 + RandomLong(0, 4);
+         }
+      }
+
+      dx = tx - f->x;
+      dy = ty - f->y;
+      if ((Standing(i) || !ARPG_InCombat()) && f->iSwing == 0 && f->iCast == 0 &&
+         abs(dx) + abs(dy) * 2 > iStop)
+      {
+         int sx = (abs(dx) < 14) ? dx : (dx > 0 ? 14 : -14);
+         int sy = (abs(dy) < 7) ? dy : (dy > 0 ? 7 : -7);
+         BOOL fMoved = FALSE;
+         f->wDirection = DirTo(dx, dy);
+         if (sx != 0 && !PAL_CheckObstacle(PAL_XY(f->x + sx, f->y), FALSE, 0))
+         {
+            f->x += sx;
+            fMoved = TRUE;
+         }
+         if (sy != 0 && !PAL_CheckObstacle(PAL_XY(f->x, f->y + sy), FALSE, 0))
+         {
+            f->y += sy;
+            fMoved = TRUE;
+         }
+         if (fMoved)
+         {
+            f->iWalk = (f->iWalk + 1) % 4;
+            iStep = f->iWalk;
+         }
+         else if (!ARPG_InCombat())
+         {
+            f->x = tx;   // blocked by a wall on the way back
+            f->y = ty;
+         }
+      }
+
+      if (!ARPG_InCombat() && Dist(f->x, f->y, tx, ty) < 4)
+      {
+         f->fDetached = FALSE;
+      }
+
+      iFrames = gpGlobals->g.PlayerRoles.rgwWalkFrames[Role(i)];
+      gpGlobals->rgParty[i].x = f->x - PAL_X(gpGlobals->viewport);
+      gpGlobals->rgParty[i].y = f->y - PAL_Y(gpGlobals->viewport);
+      gpGlobals->rgParty[i].wFrame = (iFrames == 4) ? f->wDirection * 4 + iStep :
+         f->wDirection * 3 + ((iStep & 1) ? (iStep + 1) / 2 : 0);
+   }
+}
+
+//
+// ---- Enemies ----
+//
 static VOID
 MoveMob(
    PACK      *pack,
@@ -715,7 +1464,7 @@ MoveMob(
    int        d
 )
 {
-   int   sx = 0, sy = 0, dx = PartyX() - m->x, dy = PartyY() - m->y, j;
+   int   sx = 0, sy = 0, dx = FighterX(m->iTarget) - m->x, dy = FighterY(m->iTarget) - m->y, j;
 
    if (d > ENEMY_REACH - 8)
    {
@@ -753,7 +1502,7 @@ UpdateMob(
    int       *pnAttackers
 )
 {
-   int d = Dist(m->x, m->y, PartyX(), PartyY());
+   int i, d = 0x7FFFFFFF;
 
    if (m->state == kMobDying)
    {
@@ -763,6 +1512,20 @@ UpdateMob(
       }
       return;
    }
+
+   if (m->state == kMobChase || !Standing(m->iTarget))
+   {
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         int di = Dist(m->x, m->y, FighterX(i), FighterY(i)) - (i == m->iTarget ? 16 : 0);
+         if (Standing(i) && di < d)
+         {
+            d = di;
+            m->iTarget = i;
+         }
+      }
+   }
+   d = Dist(m->x, m->y, FighterX(m->iTarget), FighterY(m->iTarget));
 
    if (m->iCooldown > 0)
    {
@@ -787,7 +1550,29 @@ UpdateMob(
    switch (m->state)
    {
    case kMobChase:
-      m->fFlip = (PartyX() < m->x);
+      m->fFlip = (FighterX(m->iTarget) < m->x);
+      if (d <= SPELL_RANGE / 2 && m->iCooldown == 0 && !m->fMelee)
+      {
+         //
+         // Same odds as the original: a spell, or else a physical attack
+         //
+         if (m->e.wMagic != 0 && RandomLong(0, 9) < m->e.wMagicRate)
+         {
+            if (m->e.wMagic == 0xFFFF)
+            {
+               m->iCooldown = 12;   // this enemy skips its turn
+               break;
+            }
+            if (IsAttackSpell(m->e.wMagic))
+            {
+               m->state = kMobCast;
+               m->iWindup = m->iTimer = (m->e.wMagicFrames > 5) ? m->e.wMagicFrames : 5;
+               AUDIO_PlaySound(m->e.wMagicSound);
+               break;
+            }
+         }
+         m->fMelee = TRUE;
+      }
       if (d <= ENEMY_REACH && m->iCooldown == 0 && *pnAttackers < MAX_ATTACKERS)
       {
          m->state = kMobWindup;
@@ -801,16 +1586,22 @@ UpdateMob(
       }
       break;
 
+   case kMobCast:
    case kMobWindup:
       if (--m->iTimer <= 0)
       {
-         if (d <= ENEMY_HIT_REACH)
+         if (m->state == kMobCast)
          {
-            HitPlayer(m);
+            LaunchAttack(m->e.wMagic, -1, m, NULL);
+         }
+         else if (d <= ENEMY_HIT_REACH)
+         {
+            MobHit(m);
          }
          m->state = kMobRecover;
          m->iTimer = 3;
          m->iCooldown = 10 + RandomLong(0, 6);
+         m->fMelee = FALSE;
       }
       break;
 
@@ -826,13 +1617,30 @@ UpdateMob(
    }
 }
 
+static BOOL
+AnyoneStanding(
+   VOID
+)
+{
+   int i;
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      if (Standing(i))
+      {
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+
 VOID
 ARPG_Update(
    VOID
 )
 {
    int     i, j, nAttackers = 0;
-   WORD    w = gpGlobals->rgParty[0].wPlayerRole, wEvent;
+   WORD    wEvent;
+   BOOL    fWasInCombat = ARPG_InCombat();
 
    if (!ARPG_Enabled())
    {
@@ -870,7 +1678,23 @@ ARPG_Update(
       }
    }
 
-   UpdateSwing();
+   if (!fWasInCombat && ARPG_InCombat())
+   {
+      //
+      // PAL_StartBattle does the same: nobody enters a fight dead
+      //
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         if (gpGlobals->g.PlayerRoles.rgwHP[Role(i)] == 0)
+         {
+            gpGlobals->g.PlayerRoles.rgwHP[Role(i)] = 1;
+         }
+      }
+      PAL_UpdateEquipments();
+   }
+
+   UpdateFighters();
+   UpdateEffects();
 
    for (i = 0; i < MAX_PACKS; i++)
    {
@@ -889,7 +1713,7 @@ ARPG_Update(
       {
          continue;
       }
-      for (j = 0; j < MAX_ENEMIES_IN_TEAM; j++)
+      for (j = 0; j < MAX_ENEMIES_IN_TEAM && AnyoneStanding(); j++)
       {
          MOB *m = &pack->rgMob[j];
          if (m->fUsed)
@@ -900,14 +1724,13 @@ ARPG_Update(
          }
       }
 
-      if (gpGlobals->g.PlayerRoles.rgwHP[w] == 0)
+      if (!AnyoneStanding())
       {
          //
          // Defeated: run the original "battle lost" script
          //
          WORD wEventID = pack->wEvent, wScript = pack->wLostScript;
-         ARPG_LOG("player defeated\n");
-         AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwDeathSound[w]);
+         ARPG_LOG("party defeated\n");
          PAL_MakeScene();   // show the final blow before the screen turns red
          VIDEO_UpdateScreen(NULL);
          ARPG_Reset();
@@ -916,34 +1739,229 @@ ARPG_Update(
       }
       if (!fLeft)
       {
+         ForgetTargets(pack);
          FinishPack(pack);
       }
       else if (!fNear)
       {
          ARPG_LOG("leash event=%d\n", pack->wEvent);
+         ForgetTargets(pack);
          pack->fActive = FALSE;   // the monster goes back to its spot
+      }
+   }
+
+   if (fWasInCombat && !ARPG_InCombat())
+   {
+      //
+      // The enemy got away with someone down: do not leave them unable to move
+      //
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         if (!Standing(i))
+         {
+            gpGlobals->g.PlayerRoles.rgwHP[Role(i)] = 1;
+         }
       }
    }
 }
 
+//
+// ---- Smooth motion ----
+// The game logic stays at 10 ticks per second (scripts depend on it). While
+// waiting for the next tick, the scene is redrawn with everything placed
+// between its previous and current position.
+//
+static int
+Lerp(
+   int        a,
+   int        b
+)
+{
+   if (abs(a - b) > 40)
+   {
+      return b;   // teleported
+   }
+   return a + (int)floorf((b - a) * g_flAlpha + 0.5f);
+}
+
+VOID
+ARPG_SmoothBegin(
+   VOID
+)
+{
+   int i, j;
+
+   static int s_iOff = -1;   // PAL_ARPG_SMOOTH=0 turns this off
+
+   if (s_iOff < 0)
+   {
+      const char *p = getenv("PAL_ARPG_SMOOTH");
+      s_iOff = (p != NULL && *p == '0');
+   }
+   g_fSmooth = FALSE;
+   if (s_iOff || !ARPG_Enabled() || gpGlobals->fEnteringScene || gpGlobals->g.nEventObject > MAX_SMOOTH_EVENTS)
+   {
+      return;
+   }
+   g_prevViewport = gpGlobals->viewport;
+   for (i = 0; i < MAX_PLAYABLE_PLAYER_ROLES; i++)
+   {
+      g_rgPrevParty[i][0] = gpGlobals->rgParty[i].x + PAL_X(gpGlobals->viewport);
+      g_rgPrevParty[i][1] = gpGlobals->rgParty[i].y + PAL_Y(gpGlobals->viewport);
+   }
+   for (i = gpGlobals->g.rgScene[gpGlobals->wNumScene - 1].wEventObjectIndex;
+      i < gpGlobals->g.rgScene[gpGlobals->wNumScene].wEventObjectIndex; i++)
+   {
+      g_rgPrevEvent[i][0] = gpGlobals->g.lprgEventObject[i].x;
+      g_rgPrevEvent[i][1] = gpGlobals->g.lprgEventObject[i].y;
+   }
+   for (i = 0; i < MAX_PACKS; i++)
+   {
+      for (j = 0; j < MAX_ENEMIES_IN_TEAM; j++)
+      {
+         g_rgPack[i].rgMob[j].px = g_rgPack[i].rgMob[j].x;
+         g_rgPack[i].rgMob[j].py = g_rgPack[i].rgMob[j].y;
+      }
+   }
+   g_fSmooth = TRUE;
+}
+
+VOID
+ARPG_SmoothBreak(
+   VOID
+)
+{
+   g_fSmooth = FALSE;
+}
+
+BOOL
+ARPG_SmoothReady(
+   VOID
+)
+{
+   return g_fSmooth && !gpGlobals->fNeedToFadeIn && !gpGlobals->fEnteringScene &&
+      gpGlobals->wScreenWave == 0;
+}
+
+static VOID
+DrawBetween(
+   VOID
+)
+{
+   static WORD  rgSaved[MAX_SMOOTH_EVENTS][2];
+   PAL_POS      viewport = gpGlobals->viewport;
+   PARTY        rgParty[MAX_PLAYABLE_PLAYER_ROLES];
+   int          i, vx, vy;
+   int          iFirst = gpGlobals->g.rgScene[gpGlobals->wNumScene - 1].wEventObjectIndex;
+   int          iLast = gpGlobals->g.rgScene[gpGlobals->wNumScene].wEventObjectIndex;
+
+   memcpy(rgParty, gpGlobals->rgParty, sizeof(rgParty));
+   vx = Lerp(PAL_X(g_prevViewport), PAL_X(viewport));
+   vy = Lerp(PAL_Y(g_prevViewport), PAL_Y(viewport));
+
+   for (i = 0; i < MAX_PLAYABLE_PLAYER_ROLES; i++)
+   {
+      gpGlobals->rgParty[i].x = Lerp(g_rgPrevParty[i][0], rgParty[i].x + PAL_X(viewport)) - vx;
+      gpGlobals->rgParty[i].y = Lerp(g_rgPrevParty[i][1], rgParty[i].y + PAL_Y(viewport)) - vy;
+   }
+   for (i = iFirst; i < iLast; i++)
+   {
+      LPEVENTOBJECT p = &gpGlobals->g.lprgEventObject[i];
+      rgSaved[i][0] = p->x;
+      rgSaved[i][1] = p->y;
+      p->x = Lerp(g_rgPrevEvent[i][0], p->x);
+      p->y = Lerp(g_rgPrevEvent[i][1], p->y);
+   }
+   gpGlobals->viewport = PAL_XY(vx, vy);
+
+   PAL_MakeScene();
+   VIDEO_UpdateScreen(NULL);
+   g_nRedraw++;
+
+   gpGlobals->viewport = viewport;
+   memcpy(gpGlobals->rgParty, rgParty, sizeof(rgParty));
+   for (i = iFirst; i < iLast; i++)
+   {
+      gpGlobals->g.lprgEventObject[i].x = rgSaved[i][0];
+      gpGlobals->g.lprgEventObject[i].y = rgSaved[i][1];
+   }
+}
+
+//
+// Replaces PAL_DelayUntil in the main loop.
+//
+VOID
+ARPG_SmoothWait(
+   DWORD      dwTime
+)
+{
+   if (!ARPG_SmoothReady())
+   {
+      PAL_DelayUntil(dwTime);
+      return;
+   }
+
+   PAL_ProcessEvent();
+   while (!SDL_TICKS_PASSED(SDL_GetTicks(), dwTime))
+   {
+      DWORD dwNext = SDL_GetTicks() + 16;
+      g_flAlpha = 1.0f - (float)(int)(dwTime - SDL_GetTicks()) / FRAME_TIME;
+      g_flAlpha = (g_flAlpha < 0) ? 0 : ((g_flAlpha > 1) ? 1 : g_flAlpha);
+      DrawBetween();
+      if (SDL_TICKS_PASSED(dwNext, dwTime))
+      {
+         dwNext = dwTime;
+      }
+      PAL_DelayUntil(dwNext);
+   }
+   g_flAlpha = 1.0f;
+}
+
+//
+// ---- Drawing ----
+//
 LPCBITMAPRLE
-ARPG_PlayerFrame(
+ARPG_PartyFrame(
+   int            iMember,
    LPCBITMAPRLE   lpDefault
 )
 {
-   static const int rgFrame[SWING_TICKS + 1] = { 9, 9, 9, 8, 7 };
+   static const int rgSwing[SWING_TICKS + 1] = { 9, 9, 9, 8, 7 };
    LPCBITMAPRLE     lp;
+   FIGHTER         *f;
+   int              iFrame;
 
-   if (g_iSwing <= 0)
+   if (iMember > gpGlobals->wMaxPartyMemberIndex)
+   {
+      return lpDefault;   // story followers do not fight
+   }
+   f = &g_rgFighter[iMember];
+   if (ARPG_InCombat() && !Standing(iMember))
+   {
+      iFrame = 2;
+   }
+   else if (f->iSwing > 0)
+   {
+      iFrame = rgSwing[f->iSwing];
+   }
+   else if (f->iCast > 0)
+   {
+      iFrame = (f->iCast > CAST_FIRE_TICK) ? 5 : 6;
+   }
+   else if (f->iHurt == 2)
+   {
+      iFrame = 4;
+   }
+   else
    {
       return lpDefault;
    }
-   lp = PAL_SpriteGetFrame(PlayerSprite(), rgFrame[g_iSwing]);
+   lp = PAL_SpriteGetFrame(PlayerSprite(iMember), iFrame);
    if (lp == NULL)
    {
       return lpDefault;
    }
-   return g_fSwingFlip ? Flip(lp) : lp;
+   return f->fFlip ? Flip(lp) : lp;
 }
 
 VOID
@@ -959,17 +1977,18 @@ ARPG_AddSprites(
       {
          MOB            *m = &g_rgPack[i].rgMob[j];
          LPCBITMAPRLE    lp;
-         int             iFrame = m->iFrame, x, y;
+         int             iFrame = m->iFrame, x, y, n, iFirst;
 
          if (!m->fUsed || (m->state == kMobDying && (m->iTimer & 1)) || m->iHurt == 2)
          {
             continue;   // blink when hit or dying
          }
-         if (m->state == kMobWindup)
+         if (m->state == kMobWindup || m->state == kMobCast)
          {
-            iFrame = (m->e.wAttackFrames == 0) ? m->e.wIdleFrames - 1 :
-               m->e.wIdleFrames + m->e.wMagicFrames +
-               (m->iWindup - m->iTimer) * m->e.wAttackFrames / m->iWindup;
+            n = (m->state == kMobCast) ? m->e.wMagicFrames : m->e.wAttackFrames;
+            iFirst = m->e.wIdleFrames + ((m->state == kMobCast) ? 0 : m->e.wMagicFrames);
+            iFrame = (n == 0) ? m->e.wIdleFrames - 1 :
+               iFirst + (int)((m->iWindup - m->iTimer + g_flAlpha * 0.99f) * n / (m->iWindup + 1));
          }
          lp = PAL_SpriteGetFrame(m->lpSprite, iFrame);
          if (lp == NULL && (lp = PAL_SpriteGetFrame(m->lpSprite, 0)) == NULL)
@@ -980,14 +1999,49 @@ ARPG_AddSprites(
          {
             lp = Flip(lp);
          }
-         x = m->x - PAL_X(gpGlobals->viewport) - PAL_RLEGetWidth(lp) / 2;
-         y = m->y - PAL_Y(gpGlobals->viewport) + 10;
+         x = Lerp(m->px, m->x) - PAL_X(gpGlobals->viewport) - PAL_RLEGetWidth(lp) / 2;
+         y = Lerp(m->py, m->y) - PAL_Y(gpGlobals->viewport) + 10;
          if (x >= 320 || x < -(int)PAL_RLEGetWidth(lp) || y - (int)PAL_RLEGetHeight(lp) >= 200 || y < 0)
          {
             continue;
          }
          lpfnAdd(lp, x, y, 2);
       }
+   }
+}
+
+static VOID
+DrawEffects(
+   VOID
+)
+{
+   int i;
+   for (i = 0; i < MAX_EFFECTS; i++)
+   {
+      EFFECT        *fx = &g_rgEffect[i];
+      LPCBITMAPRLE   lp;
+      int            k, x, y;
+
+      if (fx->iTotal <= 0)
+      {
+         continue;
+      }
+      k = (fx->iMs + (int)(g_flAlpha * FRAME_TIME)) / fx->iFrameMs;
+      if (k >= fx->iTotal)
+      {
+         continue;
+      }
+      if (k >= fx->nFrame)
+      {
+         k = (k - fx->iFire) % (fx->nFrame - fx->iFire) + fx->iFire;
+      }
+      if ((lp = PAL_SpriteGetFrame(fx->lpSprite, k)) == NULL)
+      {
+         continue;
+      }
+      x = fx->x - (fx->fScreen ? 0 : PAL_X(gpGlobals->viewport));
+      y = fx->y - (fx->fScreen ? 0 : PAL_Y(gpGlobals->viewport));
+      PAL_RLEBlitToSurface(lp, gpScreen, PAL_XY(x - PAL_RLEGetWidth(lp) / 2, y - PAL_RLEGetHeight(lp)));
    }
 }
 
@@ -998,6 +2052,12 @@ ARPG_DrawOverlay(
 {
    int i, j;
 
+   if (!ARPG_Enabled())
+   {
+      return;
+   }
+   DrawEffects();
+
    for (i = 0; i < MAX_PACKS; i++)
    {
       for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
@@ -1007,7 +2067,8 @@ ARPG_DrawOverlay(
          {
             int iFill = (m->iHP * 24 + m->iMaxHP - 1) / m->iMaxHP;
             PAL_RLEBlitToSurface(HealthBar(iFill), gpScreen,
-               PAL_XY(m->x - PAL_X(gpGlobals->viewport) - 13, m->y - PAL_Y(gpGlobals->viewport) + 14));
+               PAL_XY(Lerp(m->px, m->x) - PAL_X(gpGlobals->viewport) - 13,
+                  Lerp(m->py, m->y) - PAL_Y(gpGlobals->viewport) + 14));
          }
       }
    }
@@ -1017,7 +2078,7 @@ ARPG_DrawOverlay(
       if (g_rgPopup[i].iTTL > 0)
       {
          int x = g_rgPopup[i].x - PAL_X(gpGlobals->viewport) - 15;
-         int y = g_rgPopup[i].y - PAL_Y(gpGlobals->viewport);
+         int y = g_rgPopup[i].y - PAL_Y(gpGlobals->viewport) - (int)(g_flAlpha * 2);
          if (x > 0 && x < 290 && y > 0 && y < 190)
          {
             PAL_DrawNumber(g_rgPopup[i].iValue, 5, PAL_XY(x, y), g_rgPopup[i].color, kNumAlignMid);
@@ -1027,12 +2088,23 @@ ARPG_DrawOverlay(
 
    if (ARPG_InCombat())
    {
-      WORD w = gpGlobals->rgParty[0].wPlayerRole;
-      int  iMax = gpGlobals->g.PlayerRoles.rgwMaxHP[w], iHP = gpGlobals->g.PlayerRoles.rgwHP[w];
-      PAL_DrawNumber(iHP, 4, PAL_XY(6, 184), kNumColorYellow, kNumAlignRight);
-      PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_SLASH), gpScreen, PAL_XY(31, 186));
-      PAL_DrawNumber(iMax, 4, PAL_XY(34, 187), kNumColorBlue, kNumAlignRight);
-      PAL_RLEBlitToSurface(HealthBar(iMax > 0 ? iHP * 24 / iMax : 0), gpScreen, PAL_XY(8, 179));
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         PAL_PlayerInfoBox(PAL_XY(4 + 77 * i, 165), Role(i), 0, TIMEMETER_COLOR_DEFAULT, FALSE);
+      }
+      if (SelectSpell(FALSE))
+      {
+         //
+         // Selected spell: caster's name, spell, cost
+         //
+         WORD    wCost = MagicOf(g_wSpell)->wCostMP;
+         BOOL    fEnough = gpGlobals->g.PlayerRoles.rgwMP[g_wSpellRole] >= wCost;
+         int     w = PAL_TextWidth(PAL_GetWord(g_wSpell));
+         PAL_DrawText(PAL_GetWord(g_wSpell), PAL_XY(292 - w, 146),
+            fEnough ? MENUITEM_COLOR : MENUITEM_COLOR_INACTIVE, TRUE, FALSE, FALSE);
+         PAL_DrawNumber(wCost, 3, PAL_XY(294, 151), fEnough ? kNumColorCyan : kNumColorYellow, kNumAlignRight);
+         PAL_RLEBlitToSurface(HealthBar(24), gpScreen, PAL_XY(4 + 77 * g_iSpellMember + 24, 160));
+      }
    }
 }
 
@@ -1041,11 +2113,24 @@ ARPG_DrawOverlay(
 // Headless bot. Environment variables:
 //   PAL_TEST_EVENT  event object to walk to (its scene is loaded directly)
 //   PAL_TEST_MS     quit after this many milliseconds
-//   PAL_TEST_DUMP   directory for BMP frames (optional)
+//   PAL_TEST_DUMP   directory for BMP frames (optional), 25 per second
+//   PAL_TEST_DUMP60 set = 60 per second
 //   PAL_TEST_IDLE   "1" = never attack (to test defeat)
+//   PAL_TEST_PARTY  "roles:level", e.g. "012:12" = first three roles at level 12
+//   PAL_TEST_CAST   "1" = cast every spell in turn, "h" = same, and start wounded,
+//                   "o" = know every spell, 999 MP, and nobody strikes
 //   PAL_TEST_FROM   "dx,dy" start offset from the event object
 //
 static int g_iTestFrame;
+
+static BOOL
+TestCastOnly(
+   VOID
+)
+{
+   const char *p = getenv("PAL_TEST_CAST");
+   return p != NULL && *p == 'o';
+}
 
 BOOL ARPG_TestActive(VOID) { return getenv("PAL_TEST_EVENT") != NULL; }
 
@@ -1087,12 +2172,51 @@ ARPG_TestFrame(
       {
          sscanf(p, "%d,%d", &dx, &dy);
       }
+      if ((p = getenv("PAL_TEST_PARTY")) != NULL)
+      {
+         int n = 0, iLevel = strchr(p, ':') ? atoi(strchr(p, ':') + 1) : 1, j;
+         for (; *p >= '0' && *p <= '5'; p++, n++)
+         {
+            WORD w = *p - '0';
+            gpGlobals->rgParty[n].wPlayerRole = w;
+            while (gpGlobals->g.PlayerRoles.rgwLevel[w] < iLevel)
+            {
+               PAL_PlayerLevelUp(w, 1);
+            }
+            for (j = 0; w < 5 && j < gpGlobals->g.nLevelUpMagic; j++)
+            {
+               LEVELUPMAGIC m = gpGlobals->g.lprgLevelUpMagic[j].m[w];
+               if (m.wMagic != 0 && (m.wLevel <= iLevel || TestCastOnly()))
+               {
+                  PAL_AddMagic(w, m.wMagic);
+               }
+            }
+            gpGlobals->g.PlayerRoles.rgwHP[w] = gpGlobals->g.PlayerRoles.rgwMaxHP[w];
+            gpGlobals->g.PlayerRoles.rgwMP[w] = gpGlobals->g.PlayerRoles.rgwMaxMP[w];
+            if (TestCastOnly())
+            {
+               gpGlobals->g.PlayerRoles.rgwMP[w] = gpGlobals->g.PlayerRoles.rgwMaxMP[w] = 999;
+            }
+            if (getenv("PAL_TEST_CAST") != NULL && getenv("PAL_TEST_CAST")[0] == 'h')
+            {
+               gpGlobals->g.PlayerRoles.rgwHP[w] /= 2;
+            }
+         }
+         gpGlobals->wMaxPartyMemberIndex = n - 1;
+         for (i = 0; i < MAX_PLAYABLE_PLAYER_ROLES; i++)
+         {
+            gpGlobals->rgTrail[i].x = e->x + dx;
+            gpGlobals->rgTrail[i].y = e->y + dy;
+         }
+         for (i = 0; !(gpGlobals->g.rgScene[i].wEventObjectIndex < iEvent &&
+            iEvent <= gpGlobals->g.rgScene[i + 1].wEventObjectIndex); i++);
+      }
       gpGlobals->wNumScene = i + 1;
       gpGlobals->fEnteringScene = TRUE;
       gpGlobals->wLayer = 0;
       gpGlobals->viewport = PAL_XY(e->x + dx - PAL_X(gpGlobals->partyoffset),
          e->y + dy - PAL_Y(gpGlobals->partyoffset));
-      PAL_SetLoadFlags(kLoadScene);
+      PAL_SetLoadFlags(kLoadScene | kLoadPlayerSprite);
       fprintf(stderr, "[test] scene=%d event=%d at %d,%d mob=%d\n", i + 1, iEvent, e->x, e->y, ARPG_IsMob(iEvent));
       return TRUE;
    }
@@ -1104,7 +2228,15 @@ ARPG_TestFrame(
       {
          return FALSE;
       }
-      if (d <= PLAYER_REACH - 8)
+      if (getenv("PAL_TEST_CAST") != NULL && d < SPELL_RANGE && !ARPG_PlayerBusy() && g_iTestFrame % 12 < 2)
+      {
+         g_InputState.dwKeyPress |= (g_iTestFrame % 12 == 0) ? kKeyDefend : kKeyForce;
+      }
+      else if (TestCastOnly() && d < SPELL_RANGE / 2)
+      {
+         return FALSE;
+      }
+      else if (d <= PLAYER_REACH - 8)
       {
          g_InputState.dwKeyPress |= kKeySearch;
       }
@@ -1154,9 +2286,9 @@ ARPG_TestPoll(
    if (p != NULL && t > (DWORD)atoi(p))
    {
       WORD w = gpGlobals->rgParty[0].wPlayerRole;
-      fprintf(stderr, "[test] end hp=%d level=%d exp=%d cash=%d scene=%d frames=%d\n",
+      fprintf(stderr, "[test] end hp=%d level=%d exp=%d cash=%d scene=%d ticks=%d redraws=%d\n",
          gpGlobals->g.PlayerRoles.rgwHP[w], gpGlobals->g.PlayerRoles.rgwLevel[w],
-         gpGlobals->Exp.rgPrimaryExp[w].wExp, (int)gpGlobals->dwCash, gpGlobals->wNumScene, g_iTestFrame);
+         gpGlobals->Exp.rgPrimaryExp[w].wExp, (int)gpGlobals->dwCash, gpGlobals->wNumScene, g_iTestFrame, g_nRedraw);
       fflush(stderr);
       _exit(0);
    }
@@ -1172,7 +2304,7 @@ ARPG_TestDump(
    const char   *p = getenv("PAL_TEST_DUMP");
    char          sz[512];
 
-   if (p == NULL || g_iTestFrame == 0 || t - dwLast < 40)
+   if (p == NULL || g_iTestFrame == 0 || t - dwLast < (getenv("PAL_TEST_DUMP60") ? 12 : 40))
    {
       return;
    }

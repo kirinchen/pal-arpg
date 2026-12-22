@@ -545,6 +545,8 @@ PAL_StartFrame(
 
 --*/
 {
+   ARPG_SmoothBegin();
+
    //
    // Run the game logic of one frame
    //
@@ -565,12 +567,16 @@ PAL_StartFrame(
    {
       PAL_UpdateParty();
    }
+   ARPG_MoveAllies();
 
    //
    // Update the scene
    //
    PAL_MakeScene();
-   VIDEO_UpdateScreen(NULL);
+   if (!ARPG_SmoothReady()) // otherwise shown by ARPG_SmoothWait
+   {
+      VIDEO_UpdateScreen(NULL);
+   }
 
    if (g_InputState.dwKeyPress & kKeyMenu)
    {
@@ -592,6 +598,20 @@ PAL_StartFrame(
       // Show the equipment menu
       //
       PAL_GameEquipItem();
+   }
+   else if (ARPG_InCombat() && (g_InputState.dwKeyPress & kKeyForce))
+   {
+      //
+      // Cast the selected spell
+      //
+      ARPG_CastSpell();
+   }
+   else if (ARPG_InCombat() && (g_InputState.dwKeyPress & kKeyDefend))
+   {
+      //
+      // Select the next spell
+      //
+      ARPG_NextSpell();
    }
    else if (g_InputState.dwKeyPress & kKeyForce)
    {
