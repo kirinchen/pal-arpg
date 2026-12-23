@@ -46,7 +46,8 @@ PAL_GameMain(
    // Show the opening menu.
    //
 #ifdef PAL_ARPG_TEST
-   gpGlobals->bCurrentSaveSlot = ARPG_TestActive() ? 0 : (BYTE)PAL_OpeningMenu();
+   gpGlobals->bCurrentSaveSlot = getenv("PAL_TEST_LOAD") ? atoi(getenv("PAL_TEST_LOAD")) :
+      ARPG_TestActive() ? 0 : (BYTE)PAL_OpeningMenu();
 #else
    gpGlobals->bCurrentSaveSlot = (BYTE)PAL_OpeningMenu();
 #endif

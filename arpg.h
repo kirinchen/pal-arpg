@@ -53,6 +53,9 @@ BOOL ARPG_NearestEnemy(int *px, int *py, int *pDist);
 
 #ifdef PAL_ARPG_TEST
 BOOL ARPG_TestActive(VOID);
+BOOL ARPG_StoryActive(VOID);
+VOID ARPG_StoryFrame(VOID);
+VOID ARPG_StoryPoll(VOID);
 BOOL ARPG_TestFrame(VOID);
 VOID ARPG_TestPoll(VOID);
 VOID ARPG_TestDump(VOID);

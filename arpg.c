@@ -2157,6 +2157,11 @@ ARPG_TestFrame(
    const char    *p = getenv("PAL_TEST_FROM");
    LPEVENTOBJECT  e;
 
+   if (ARPG_StoryActive())
+   {
+      ARPG_StoryFrame();
+      return FALSE;
+   }
    if (!ARPG_TestActive())
    {
       return FALSE;
@@ -2264,9 +2269,18 @@ ARPG_TestPoll(
    DWORD        t = SDL_GetTicks();
    const char  *p = getenv("PAL_TEST_MS");
 
+   if (ARPG_StoryActive())
+   {
+      ARPG_StoryPoll();
+      return;
+   }
    if (!ARPG_TestActive() || g_iTestFrame == 0)
    {
       return;
+   }
+   if (gpGlobals->fInBattle)
+   {
+      g_InputState.dir = kDirUnknown;   // let go of the arrow keys
    }
    if (gpGlobals->fInBattle && !fLogged)
    {
@@ -2304,7 +2318,7 @@ ARPG_TestDump(
    const char   *p = getenv("PAL_TEST_DUMP");
    char          sz[512];
 
-   if (p == NULL || g_iTestFrame == 0 || t - dwLast < (getenv("PAL_TEST_DUMP60") ? 12 : 40))
+   if (p == NULL || (g_iTestFrame == 0 && !ARPG_StoryActive()) || t - dwLast < (getenv("PAL_TEST_DUMP60") ? 12 : 40))
    {
       return;
    }
