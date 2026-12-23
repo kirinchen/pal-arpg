@@ -58,6 +58,9 @@ typedef struct tagMOB
    int        iHurt;        // ticks of hit stun left
    int        iFrame, iAnim;
    BOOL       fFlip;
+   WORD       wObject;                   // enemy object
+   WORD       wTurnScript, wReadyScript; // scripted battles only
+   BOOL       fActed;                    // has had its first turn
 } MOB;
 
 typedef struct tagPACK
@@ -66,6 +69,9 @@ typedef struct tagPACK
    WORD       wEvent;
    WORD       wVanish;
    WORD       wLostScript;
+   BOOL       fScripted;    // fought inside ARPG_ScriptBattle
+   BOOL       fBoss;        // no running away
+   int        nSlot;        // slots the enemy team has, for summons
    int        iExp, iCash;
    WORD       rgwEndScript[MAX_ENEMIES_IN_TEAM];   // item drops
    MOB        rgMob[MAX_ENEMIES_IN_TEAM];
@@ -119,6 +125,9 @@ static LPSPRITE g_rgEnemySprite[1024];
 static LPSPRITE g_rgPlayerSprite[256];
 static struct { LPCBITMAPRLE lpSrc; LPBYTE lpDst; } g_rgFlipped[MAX_FLIPPED];
 static int      g_nFlipped;
+static PACK    *g_lpScriptPack;   // the battle ARPG_ScriptBattle is running
+static INT      g_iScriptResult;
+static BOOL     g_rgfSynced[MAX_ENEMIES_IN_TEAM];
 
 static int PartyX(VOID) { return PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset); }
 static int PartyY(VOID) { return PAL_Y(gpGlobals->viewport) + PAL_Y(gpGlobals->partyoffset); }
@@ -182,6 +191,7 @@ ARPG_Reset(
    memset(g_rgPopup, 0, sizeof(g_rgPopup));
    memset(g_rgFighter, 0, sizeof(g_rgFighter));
    memset(g_rgEffect, 0, sizeof(g_rgEffect));
+   // g_lpScriptPack stays: ARPG_ScriptBattle sees its pack gone and stops
 }
 
 //
@@ -542,60 +552,95 @@ ARPG_NearestEnemy(
    return TRUE;
 }
 
+static const int g_rgSpawnOffset[][2] = {
+   {0, 0}, {-32, 16}, {32, -16}, {-32, -16}, {32, 16}, {0, 32}, {0, -32}, {-64, 0}, {64, 0}
+};
+#define NUM_SPAWN_OFFSET ((int)(sizeof(g_rgSpawnOffset) / sizeof(g_rgSpawnOffset[0])))
+
+static VOID
+InitMob(
+   PACK      *pack,
+   int        k,
+   WORD       w,
+   int        bx,
+   int        by,
+   int       *po
+)
+{
+   MOB *m = &pack->rgMob[k];
+
+   memset(m, 0, sizeof(*m));
+   m->wObject = w;
+   m->e = gpGlobals->g.lprgEnemy[gpGlobals->g.rgObject[w].enemy.wEnemyID];
+   m->lpSprite = EnemySprite(gpGlobals->g.rgObject[w].enemy.wEnemyID);
+   m->iHP = m->iMaxHP = m->e.wHealth;
+   m->wTurnScript = gpGlobals->g.rgObject[w].enemy.wScriptOnTurnStart;
+   m->wReadyScript = gpGlobals->g.rgObject[w].enemy.wScriptOnReady;
+   pack->rgwEndScript[k] = gpGlobals->g.rgObject[w].enemy.wScriptOnBattleEnd;
+   m->x = bx;
+   m->y = by;
+   for (; *po < NUM_SPAWN_OFFSET; (*po)++)
+   {
+      int x = bx + g_rgSpawnOffset[*po][0], y = by + g_rgSpawnOffset[*po][1];
+      if (*po == 0 || !PAL_CheckObstacle(PAL_XY(x, y), FALSE, 0))
+      {
+         m->x = x;
+         m->y = y;
+         (*po)++;
+         break;
+      }
+   }
+   m->px = m->x;
+   m->py = m->y;
+   m->state = kMobChase;
+   m->fUsed = TRUE;
+}
+
+static VOID
+SpawnTeam(
+   PACK      *pack,
+   WORD       wTeam,
+   int        bx,
+   int        by
+)
+{
+   int i, n = 0, o = 0;
+
+   memset(pack, 0, sizeof(*pack));
+   for (i = 0; i < MAX_ENEMIES_IN_TEAM; i++)
+   {
+      WORD w = gpGlobals->g.lprgEnemyTeam[wTeam].rgwEnemy[i];
+      if (w == 0xFFFF)
+      {
+         continue;
+      }
+      pack->nSlot++;
+      if (w == 0)
+      {
+         continue;
+      }
+      InitMob(pack, n, w, bx, by, &o);
+      pack->rgMob[n].iCooldown = 4 + n * 3;
+      n++;
+   }
+   pack->fActive = (n > 0);
+}
+
 static VOID
 Spawn(
    PACK      *pack,
    WORD       wEvent
 )
 {
-   static const int rgOffset[][2] = {
-      {0, 0}, {-32, 16}, {32, -16}, {-32, -16}, {32, 16}, {0, 32}, {0, -32}, {-64, 0}, {64, 0}
-   };
    LPEVENTOBJECT   p = &gpGlobals->g.lprgEventObject[wEvent - 1];
-   LPSCRIPTENTRY   s;
-   int             i, n = 0, o = 0;
+   WORD            wVanish = 0;
+   LPSCRIPTENTRY   s = MobScript(wEvent, &wVanish);
 
-   memset(pack, 0, sizeof(*pack));
-   s = MobScript(wEvent, &pack->wVanish);
+   SpawnTeam(pack, s->rgwOperand[0], p->x, p->y);
    pack->wEvent = wEvent;
+   pack->wVanish = wVanish;
    pack->wLostScript = s->rgwOperand[1];
-
-   for (i = 0; i < MAX_ENEMIES_IN_TEAM; i++)
-   {
-      WORD   w = gpGlobals->g.lprgEnemyTeam[s->rgwOperand[0]].rgwEnemy[i];
-      MOB   *m = &pack->rgMob[n];
-
-      if (w == 0 || w == 0xFFFF)
-      {
-         continue;
-      }
-      m->e = gpGlobals->g.lprgEnemy[gpGlobals->g.rgObject[w].enemy.wEnemyID];
-      m->lpSprite = EnemySprite(gpGlobals->g.rgObject[w].enemy.wEnemyID);
-      m->iHP = m->iMaxHP = m->e.wHealth;
-      pack->rgwEndScript[n] = gpGlobals->g.rgObject[w].enemy.wScriptOnBattleEnd;
-      m->x = p->x;
-      m->y = p->y;
-      for (; o < (int)(sizeof(rgOffset) / sizeof(rgOffset[0])); o++)
-      {
-         int x = p->x + rgOffset[o][0], y = p->y + rgOffset[o][1];
-         if (o == 0 || !PAL_CheckObstacle(PAL_XY(x, y), FALSE, 0))
-         {
-            m->x = x;
-            m->y = y;
-            o++;
-            break;
-         }
-      }
-      m->px = m->x;
-      m->py = m->y;
-      m->state = kMobChase;
-      m->iCooldown = 4 + n * 3;
-      m->fUsed = TRUE;
-      n++;
-   }
-
-   pack->fActive = (n > 0);
-   ARPG_LOG("spawn event=%d enemies=%d hp=%d at %d,%d\n", wEvent, n, pack->rgMob[0].iHP, p->x, p->y);
+   ARPG_LOG("spawn event=%d hp=%d at %d,%d\n", wEvent, pack->rgMob[0].iHP, p->x, p->y);
 }
 
 //
@@ -606,7 +651,6 @@ FinishPack(
    PACK      *pack
 )
 {
-   LPEVENTOBJECT   p = &gpGlobals->g.lprgEventObject[pack->wEvent - 1];
    int             i, j;
 
    gpGlobals->dwCash += pack->iCash;
@@ -665,8 +709,16 @@ FinishPack(
          (gpGlobals->g.PlayerRoles.rgwMaxMP[w] - gpGlobals->g.PlayerRoles.rgwMP[w]) / 2;
    }
 
-   p->sState *= -1;
-   p->sVanishTime = pack->wVanish;
+   if (pack->fScripted)
+   {
+      g_iScriptResult = kBattleResultWon;   // the script that started it goes on from here
+   }
+   else
+   {
+      LPEVENTOBJECT p = &gpGlobals->g.lprgEventObject[pack->wEvent - 1];
+      p->sState *= -1;
+      p->sVanishTime = pack->wVanish;
+   }
    ARPG_LOG("clear event=%d exp=%d cash=%d player_hp=%d\n", pack->wEvent, pack->iExp, pack->iCash,
       gpGlobals->g.PlayerRoles.rgwHP[gpGlobals->rgParty[0].wPlayerRole]);
    pack->fActive = FALSE;
@@ -758,6 +810,12 @@ HurtMember(
    {
       iDamage = gpGlobals->g.PlayerRoles.rgwHP[w];
    }
+#ifdef PAL_ARPG_TEST
+   if (getenv("PAL_TEST_IMMORTAL") != NULL && iDamage >= gpGlobals->g.PlayerRoles.rgwHP[w])
+   {
+      iDamage = gpGlobals->g.PlayerRoles.rgwHP[w] - 1;   // long fights, to see every script
+   }
+#endif
    gpGlobals->g.PlayerRoles.rgwHP[w] -= iDamage;
    g_rgFighter[iMember].iHurt = 2;
    AddPopup(FighterX(iMember), FighterY(iMember) - 50, iDamage, kNumColorCyan);
@@ -833,6 +891,19 @@ IsAttackSpell(
    // use script: none, pay cash (1e), shake (35) or blow (6b)
    return gpGlobals->g.rgObject[wObject].magic.wScriptOnUse == 0 ||
       (s[1].wOperation == 0 && (s->wOperation == 0x001E || s->wOperation == 0x0035 || s->wOperation == 0x006B));
+}
+
+//
+// Enemies also cast damage spells that poison. The poison is left out: it
+// only works turn by turn.
+//
+static BOOL
+IsEnemySpell(
+   WORD       wObject
+)
+{
+   LPMAGIC g = MagicOf(wObject);
+   return IsAttackSpell(wObject) || (g->wType <= kMagicTypeAttackField && (SHORT)g->wBaseDamage > 0);
 }
 
 static BOOL
@@ -1455,6 +1526,160 @@ ARPG_MoveAllies(
 }
 
 //
+// ---- Scripted battles ----
+// Bosses pick their moves with scripts written for the battle screen. They
+// read and write g_Battle, so the enemies are copied there around each call.
+//
+BOOL
+ARPG_InScriptBattle(
+   VOID
+)
+{
+   return g_lpScriptPack != NULL;
+}
+
+static VOID
+RunEnemyScript(
+   PACK      *pack,
+   int        k,
+   BOOL       fTurnStart
+)
+{
+   MOB    *m = &pack->rgMob[k];
+   WORD   *pw = fTurnStart ? &m->wTurnScript : &m->wReadyScript;
+   WORD    rgwHealth[MAX_ENEMIES_IN_TEAM];
+   int     i;
+
+   if (*pw == 0)
+   {
+      return;
+   }
+   for (i = 0; i < MAX_ENEMIES_IN_TEAM; i++)
+   {
+      MOB *o = &pack->rgMob[i];
+      memset(&g_Battle.rgEnemy[i], 0, sizeof(BATTLEENEMY));
+      g_rgfSynced[i] = Alive(o);
+      rgwHealth[i] = 0;
+      if (g_rgfSynced[i])
+      {
+         g_Battle.rgEnemy[i].wObjectID = o->wObject;
+         g_Battle.rgEnemy[i].e = o->e;
+         rgwHealth[i] = (WORD)((o->iHP > 0xFFFF) ? 0xFFFF : o->iHP);
+         g_Battle.rgEnemy[i].e.wHealth = rgwHealth[i];
+      }
+   }
+   g_Battle.wMaxEnemyIndex = MAX_ENEMIES_IN_TEAM - 1;
+   g_Battle.BattleResult = kBattleResultOnGoing;
+   g_Battle.fIsBoss = pack->fBoss;
+   g_Battle.fEnemyMoving = TRUE;
+   g_Battle.iHidingTime = 0;
+   g_Battle.wMovingPlayerIndex = (WORD)m->iTarget;
+
+   *pw = PAL_RunTriggerScript(*pw, (WORD)k);
+
+   for (i = 0; i < MAX_ENEMIES_IN_TEAM; i++)
+   {
+      MOB *o = &pack->rgMob[i];
+      if (g_rgfSynced[i] && Alive(o))
+      {
+         o->e.wMagic = g_Battle.rgEnemy[i].e.wMagic;
+         o->e.wMagicRate = g_Battle.rgEnemy[i].e.wMagicRate;
+         o->iHP += (int)g_Battle.rgEnemy[i].e.wHealth - (int)rgwHealth[i];
+         if (o->iHP <= 0)
+         {
+            o->iHP = 1;
+         }
+      }
+   }
+   if (g_Battle.BattleResult != kBattleResultOnGoing && g_iScriptResult == kBattleResultOnGoing)
+   {
+      g_iScriptResult = g_Battle.BattleResult;
+   }
+   ARPG_LOG("enemy %d %s script -> %04x magic=%d result=%d\n", k, fTurnStart ? "turn" : "ready", *pw,
+      m->e.wMagic, g_iScriptResult);
+   PAL_ClearKeyState();
+}
+
+BOOL
+ARPG_EnemySummon(
+   WORD       wEnemy,
+   WORD       wObject,
+   int        nCount
+)
+{
+   PACK  *pack = g_lpScriptPack;
+   int    i, nFree = 0, o = 1;
+
+   if (pack == NULL || wEnemy >= MAX_ENEMIES_IN_TEAM)
+   {
+      return FALSE;
+   }
+   if (wObject == 0 || wObject == 0xFFFF)
+   {
+      wObject = pack->rgMob[wEnemy].wObject;
+   }
+   if (nCount <= 0)
+   {
+      nCount = 1;
+   }
+   for (i = 0; i < pack->nSlot; i++)
+   {
+      nFree += !pack->rgMob[i].fUsed;
+   }
+   if (nFree < nCount)
+   {
+      return FALSE;
+   }
+   for (i = 0; i < pack->nSlot && nCount > 0; i++)
+   {
+      if (!pack->rgMob[i].fUsed)
+      {
+         InitMob(pack, i, wObject, pack->rgMob[wEnemy].x, pack->rgMob[wEnemy].y, &o);
+         pack->rgMob[i].iCooldown = 8;
+         g_rgfSynced[i] = FALSE;
+         nCount--;
+      }
+   }
+   AUDIO_PlaySound(212);
+   ARPG_LOG("enemy %d summons object %d\n", wEnemy, wObject);
+   return TRUE;
+}
+
+VOID
+ARPG_EnemyTransform(
+   WORD       wEnemy,
+   WORD       wObject
+)
+{
+   MOB *m;
+
+   if (g_lpScriptPack == NULL || wEnemy >= MAX_ENEMIES_IN_TEAM)
+   {
+      return;
+   }
+   m = &g_lpScriptPack->rgMob[wEnemy];
+   m->wObject = wObject;
+   m->e = gpGlobals->g.lprgEnemy[gpGlobals->g.rgObject[wObject].enemy.wEnemyID];
+   m->lpSprite = EnemySprite(gpGlobals->g.rgObject[wObject].enemy.wEnemyID);
+   m->iFrame = 0;
+   m->state = kMobRecover;
+   m->iTimer = 3;
+   g_rgfSynced[wEnemy] = FALSE;
+   AUDIO_PlaySound(47);
+   ARPG_LOG("enemy %d becomes object %d\n", wEnemy, wObject);
+}
+
+VOID
+ARPG_EnemyEscape(
+   VOID
+)
+{
+   AUDIO_PlaySound(45);
+   g_iScriptResult = kBattleResultTerminated;
+   ARPG_LOG("enemies escape\n");
+}
+
+//
 // ---- Enemies ----
 //
 static VOID
@@ -1553,6 +1778,26 @@ UpdateMob(
       m->fFlip = (FighterX(m->iTarget) < m->x);
       if (d <= SPELL_RANGE / 2 && m->iCooldown == 0 && !m->fMelee)
       {
+         if (pack->fScripted)
+         {
+            //
+            // One turn of the original battle: its scripts choose the move
+            //
+            int k = (int)(m - pack->rgMob);
+            if (m->fActed)
+            {
+               RunEnemyScript(pack, k, TRUE);
+            }
+            m->fActed = TRUE;
+            if (g_iScriptResult == kBattleResultOnGoing && Alive(m))
+            {
+               RunEnemyScript(pack, k, FALSE);
+            }
+            if (g_iScriptResult != kBattleResultOnGoing || !Alive(m) || m->state != kMobChase)
+            {
+               return;
+            }
+         }
          //
          // Same odds as the original: a spell, or else a physical attack
          //
@@ -1563,13 +1808,14 @@ UpdateMob(
                m->iCooldown = 12;   // this enemy skips its turn
                break;
             }
-            if (IsAttackSpell(m->e.wMagic))
+            if (IsEnemySpell(m->e.wMagic))
             {
                m->state = kMobCast;
                m->iWindup = m->iTimer = (m->e.wMagicFrames > 5) ? m->e.wMagicFrames : 5;
                AUDIO_PlaySound(m->e.wMagicSound);
                break;
             }
+            ARPG_LOG("enemy magic %d has no map version, strikes instead\n", m->e.wMagic);
          }
          m->fMelee = TRUE;
       }
@@ -1601,6 +1847,10 @@ UpdateMob(
          m->state = kMobRecover;
          m->iTimer = 3;
          m->iCooldown = 10 + RandomLong(0, 6);
+         if (pack->fScripted && (m->e.wDualMove >= 2 || (m->e.wDualMove != 0 && RandomLong(0, 1))))
+         {
+            m->iCooldown /= 2;   // these may act twice a turn
+         }
          m->fMelee = FALSE;
       }
       break;
@@ -1719,6 +1969,10 @@ ARPG_Update(
          if (m->fUsed)
          {
             UpdateMob(pack, m, &nAttackers);
+            if (g_lpScriptPack != NULL && g_iScriptResult != kBattleResultOnGoing)
+            {
+               return;   // a script ended the battle
+            }
             fLeft |= m->fUsed;
             fNear |= Dist(m->x, m->y, PartyX(), PartyY()) < LEASH_RANGE;
          }
@@ -1733,6 +1987,11 @@ ARPG_Update(
          ARPG_LOG("party defeated\n");
          PAL_MakeScene();   // show the final blow before the screen turns red
          VIDEO_UpdateScreen(NULL);
+         if (g_lpScriptPack != NULL)
+         {
+            g_iScriptResult = kBattleResultLost;   // the script decides what losing means
+            return;
+         }
          ARPG_Reset();
          PAL_RunTriggerScript(wScript, wEventID);
          return;
@@ -1742,11 +2001,15 @@ ARPG_Update(
          ForgetTargets(pack);
          FinishPack(pack);
       }
-      else if (!fNear)
+      else if (!fNear && !pack->fBoss)
       {
          ARPG_LOG("leash event=%d\n", pack->wEvent);
          ForgetTargets(pack);
          pack->fActive = FALSE;   // the monster goes back to its spot
+         if (pack->fScripted)
+         {
+            g_iScriptResult = kBattleResultFleed;
+         }
       }
    }
 
@@ -1763,6 +2026,237 @@ ARPG_Update(
          }
       }
    }
+}
+
+static VOID
+ScriptBattleFrame(
+   VOID
+)
+{
+   ARPG_SmoothBegin();
+   ARPG_Update();
+   if (g_iScriptResult != kBattleResultOnGoing || !g_lpScriptPack->fActive)
+   {
+      return;
+   }
+
+   if (ARPG_PlayerBusy())
+   {
+      PAL_UpdatePartyGestures(FALSE);
+   }
+   else
+   {
+      PAL_UpdateParty();
+   }
+   ARPG_MoveAllies();
+
+   PAL_MakeScene();
+   if (!ARPG_SmoothReady())
+   {
+      VIDEO_UpdateScreen(NULL);
+   }
+
+   //
+   // Same keys as on the map, without the system menu: no saving in a fight
+   //
+   if (g_InputState.dwKeyPress & kKeyUseItem)
+   {
+      PAL_GameUseItem();
+   }
+   else if (g_InputState.dwKeyPress & kKeyThrowItem)
+   {
+      PAL_GameEquipItem();
+   }
+   else if (g_InputState.dwKeyPress & kKeyForce)
+   {
+      ARPG_CastSpell();
+   }
+   else if (g_InputState.dwKeyPress & kKeyDefend)
+   {
+      ARPG_NextSpell();
+   }
+   else if (g_InputState.dwKeyPress & kKeyStatus)
+   {
+      PAL_PlayerStatus();
+   }
+   else if (g_InputState.dwKeyPress & (kKeySearch | kKeyAuto))
+   {
+      ARPG_PlayerAttack();
+   }
+}
+
+INT
+ARPG_ScriptBattle(
+   WORD       wEnemyTeam,
+   BOOL       fIsBoss,
+   WORD       wEventObjectID
+)
+{
+   static const int rgFront[4][2] = { {-64, 32}, {-64, -32}, {64, -32}, {64, 32} };   // S W N E
+   static int   s_iOff = -1;   // PAL_ARPG_BOSS=0: scripted battles keep the battle screen
+   PACK        *pack = NULL;
+   DWORD        dwTime;
+   int          i, x = PartyX(), y = PartyY();
+   WORD         wHide = 0;
+   INT          iResult;
+
+   if (s_iOff < 0)
+   {
+      const char *p = getenv("PAL_ARPG_BOSS");
+      s_iOff = (p != NULL && *p == '0');
+   }
+   if (s_iOff || !ARPG_Enabled() || gpGlobals->fAutoBattle || gpGlobals->fInBattle || g_lpScriptPack != NULL ||
+      wEnemyTeam >= gpGlobals->g.nEnemyTeam)
+   {
+      return -1;
+   }
+
+   //
+   // The enemies appear where the one who started the fight stands, or in
+   // front of the party.
+   //
+   if (wEventObjectID > gpGlobals->g.rgScene[gpGlobals->wNumScene - 1].wEventObjectIndex &&
+      wEventObjectID <= gpGlobals->g.rgScene[gpGlobals->wNumScene].wEventObjectIndex)
+   {
+      LPEVENTOBJECT p = &gpGlobals->g.lprgEventObject[wEventObjectID - 1];
+      if (p->wSpriteNum != 0 && p->sState > 0 && p->sVanishTime == 0 && Dist(p->x, p->y, x, y) < LEASH_RANGE)
+      {
+         x = p->x;
+         y = p->y;
+         wHide = wEventObjectID;
+      }
+   }
+   if (wHide == 0)
+   {
+      int fx = x + rgFront[gpGlobals->wPartyDirection & 3][0], fy = y + rgFront[gpGlobals->wPartyDirection & 3][1];
+      if (!PAL_CheckObstacle(PAL_XY(fx, fy), FALSE, 0))
+      {
+         x = fx;
+         y = fy;
+      }
+   }
+
+   for (i = 0; i < MAX_PACKS; i++)
+   {
+      if (!g_rgPack[i].fActive)
+      {
+         pack = &g_rgPack[i];
+         break;
+      }
+   }
+   if (pack == NULL)
+   {
+      ARPG_Reset();
+      pack = &g_rgPack[0];
+   }
+   SpawnTeam(pack, wEnemyTeam, x, y);
+   if (!pack->fActive)
+   {
+      return -1;
+   }
+   pack->wEvent = wHide;
+   pack->fScripted = TRUE;
+   pack->fBoss = fIsBoss;
+   g_lpScriptPack = pack;
+   g_iScriptResult = kBattleResultOnGoing;
+   ARPG_LOG("script battle t=%u team=%d boss=%d event=%d enemies hp=%d at %d,%d\n", (unsigned)SDL_GetTicks(), wEnemyTeam, fIsBoss,
+      wEventObjectID, pack->rgMob[0].iHP, x, y);
+
+   //
+   // What PAL_StartBattle does before a fight
+   //
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      if (gpGlobals->g.PlayerRoles.rgwHP[Role(i)] == 0)
+      {
+         gpGlobals->g.PlayerRoles.rgwHP[Role(i)] = 1;
+         gpGlobals->rgPlayerStatus[Role(i)][kStatusPuppet] = 0;
+      }
+   }
+   for (i = 0; i < MAX_ENEMIES_IN_TEAM; i++)
+   {
+      if (pack->rgMob[i].fUsed && pack->rgMob[i].e.wHealth == 32760)
+      {
+         int w;
+         for (w = 0; w < MAX_PLAYER_ROLES; w++)   // the last boss: everyone starts fresh
+         {
+            gpGlobals->g.PlayerRoles.rgwHP[w] = gpGlobals->g.PlayerRoles.rgwMaxHP[w];
+            gpGlobals->g.PlayerRoles.rgwMP[w] = gpGlobals->g.PlayerRoles.rgwMaxMP[w];
+         }
+      }
+   }
+   PAL_UpdateEquipments();
+   AUDIO_PlayMusic(gpGlobals->wNumBattleMusic, TRUE, 0);
+   PAL_ClearKeyState();
+   g_fSmooth = FALSE;
+   PAL_MakeScene();
+   VIDEO_UpdateScreen(NULL);
+
+   //
+   // First turn: opening words
+   //
+   for (i = 0; i < MAX_ENEMIES_IN_TEAM && g_iScriptResult == kBattleResultOnGoing; i++)
+   {
+      if (Alive(&pack->rgMob[i]))
+      {
+         RunEnemyScript(pack, i, TRUE);
+      }
+   }
+
+   dwTime = SDL_GetTicks();
+   while (g_iScriptResult == kBattleResultOnGoing && pack->fActive)
+   {
+      PAL_ClearKeyState();
+      ARPG_SmoothWait(dwTime);
+      dwTime = SDL_GetTicks() + FRAME_TIME;
+#ifdef PAL_ARPG_TEST
+      if (ARPG_TestFrame())
+      {
+         continue;
+      }
+#endif
+      ScriptBattleFrame();
+   }
+
+   iResult = (g_iScriptResult == kBattleResultOnGoing) ? kBattleResultTerminated : g_iScriptResult;
+   g_lpScriptPack = NULL;
+   if (pack->fActive)
+   {
+      ForgetTargets(pack);
+      pack->fActive = FALSE;
+   }
+   if (iResult == kBattleResultLost)
+   {
+      ARPG_Reset();
+   }
+   if (!ARPG_InCombat())
+   {
+      memset(g_rgFighter, 0, sizeof(g_rgFighter));
+   }
+   g_fSmooth = FALSE;
+
+   //
+   // What PAL_StartBattle does after a fight
+   //
+   PAL_ClearAllPlayerStatus();
+   for (i = 0; i < MAX_PLAYER_ROLES; i++)
+   {
+      PAL_CurePoisonByLevel((WORD)i, 3);
+      PAL_RemoveEquipmentEffect((WORD)i, kBodyPartExtra);
+   }
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      if (gpGlobals->g.PlayerRoles.rgwHP[Role(i)] == 0)
+      {
+         gpGlobals->g.PlayerRoles.rgwHP[Role(i)] = 1;   // or the story could not go on
+      }
+   }
+   AUDIO_PlayMusic(gpGlobals->wNumMusic, TRUE, 1);
+   PAL_ClearKeyState();
+   PAL_MakeScene();
+   VIDEO_UpdateScreen(NULL);
+   ARPG_LOG("script battle t=%u team=%d result=%d\n", (unsigned)SDL_GetTicks(), wEnemyTeam, iResult);
+   return iResult;
 }
 
 //

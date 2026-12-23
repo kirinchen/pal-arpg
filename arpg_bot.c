@@ -50,6 +50,15 @@ God(
    return ARPG_StoryActive() && !strcmp(getenv("PAL_TEST_STORY"), "god");
 }
 
+// "hp": nobody dies, but hits are as weak as they really are
+static BOOL
+Tank(
+   VOID
+)
+{
+   return ARPG_StoryActive() && !strcmp(getenv("PAL_TEST_STORY"), "hp");
+}
+
 static int PX(VOID) { return PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset); }
 static int PY(VOID) { return PAL_Y(gpGlobals->viewport) + PAL_Y(gpGlobals->partyoffset); }
 
@@ -361,6 +370,27 @@ ARPG_StoryFrame(
    s_iTick++;
    g_InputState.dir = kDirUnknown;
 
+   //
+   // PAL_TEST_BOSS=<enemy team>: fight it right here as a boss, report, quit
+   //
+   if (getenv("PAL_TEST_BOSS") != NULL && s_iTick == 30)
+   {
+      int iTeam = atoi(getenv("PAL_TEST_BOSS")), r, t0 = s_iTick;
+      r = ARPG_ScriptBattle((WORD)iTeam, TRUE, 0);
+      fprintf(stderr, "[boss] team=%d result=%d ticks=%d hp=%d level=%d\n", iTeam, r, s_iTick - t0,
+         gpGlobals->g.PlayerRoles.rgwHP[gpGlobals->rgParty[0].wPlayerRole], gpGlobals->g.PlayerRoles.rgwLevel[0]);
+      fflush(stderr);
+      _exit(0);
+   }
+
+   if (Tank())
+   {
+      for (i = 0; i < MAX_PLAYER_ROLES; i++)
+      {
+         gpGlobals->g.PlayerRoles.rgwHP[i] = gpGlobals->g.PlayerRoles.rgwMaxHP[i];
+         gpGlobals->g.PlayerRoles.rgwMP[i] = gpGlobals->g.PlayerRoles.rgwMaxMP[i];
+      }
+   }
    if (God())
    {
       for (i = 0; i < MAX_PLAYER_ROLES; i++)

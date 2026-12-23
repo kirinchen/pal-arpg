@@ -48,6 +48,16 @@ LPCBITMAPRLE ARPG_PartyFrame(int iMember, LPCBITMAPRLE lpDefault);
 VOID ARPG_AddSprites(VOID (*lpfnAdd)(LPCBITMAPRLE, int, int, int));
 VOID ARPG_DrawOverlay(VOID);
 
+// A battle started by a script (bosses, story fights), fought on the map.
+// Returns the battle result, or -1 if it must use the original battle screen.
+INT ARPG_ScriptBattle(WORD wEnemyTeam, BOOL fIsBoss, WORD wEventObjectID);
+BOOL ARPG_InScriptBattle(VOID);
+
+// What enemy scripts do during such a battle. wEnemy is the enemy's slot.
+BOOL ARPG_EnemySummon(WORD wEnemy, WORD wObject, int nCount);
+VOID ARPG_EnemyTransform(WORD wEnemy, WORD wObject);
+VOID ARPG_EnemyEscape(VOID);
+
 // Position of the nearest living enemy on the map.
 BOOL ARPG_NearestEnemy(int *px, int *py, int *pDist);
 

@@ -2036,6 +2036,11 @@ PAL_InterpretInstruction(
       //
       // Enemy escape in battle
       //
+      if (ARPG_InScriptBattle())
+      {
+         ARPG_EnemyEscape();
+         break;
+      }
       PAL_BattleEnemyEscape();
       break;
 
@@ -2619,7 +2624,7 @@ PAL_InterpretInstruction(
       {
          int self_pos=0;
          int count=0;
-         if (gpGlobals->fInBattle)
+         if (gpGlobals->fInBattle || ARPG_InScriptBattle())
          {
             for (i = 0; i <= g_Battle.wMaxEnemyIndex; i++)
             {
@@ -2873,6 +2878,15 @@ PAL_InterpretInstruction(
       //
       // Enemy summons another monster
       //
+      if (ARPG_InScriptBattle())
+      {
+         if (!ARPG_EnemySummon(wEventObjectID, pScript->rgwOperand[0], (SHORT)pScript->rgwOperand[1]) &&
+            pScript->rgwOperand[2] != 0)
+         {
+            wScriptEntry = pScript->rgwOperand[2] - 1;
+         }
+         break;
+      }
       for (i = 0; i < g_Battle.rgEnemy[wEventObjectID].e.wMagicFrames; i++)
       {
          g_Battle.rgEnemy[wEventObjectID].wCurrentFrame =
@@ -2957,6 +2971,11 @@ PAL_InterpretInstruction(
       //
       // Enemy transforms into something else
       //
+      if (ARPG_InScriptBattle())
+      {
+         ARPG_EnemyTransform(wEventObjectID, pScript->rgwOperand[0]);
+         break;
+      }
       if (g_Battle.iHidingTime <= 0 &&
          g_Battle.rgEnemy[wEventObjectID].rgwStatus[kStatusSleep] == 0 &&
          g_Battle.rgEnemy[wEventObjectID].rgwStatus[kStatusParalyzed] == 0 &&
@@ -3318,7 +3337,11 @@ PAL_RunTriggerScript(
          //
          // Start battle
          //
-         i = PAL_StartBattle(pScript->rgwOperand[0], !pScript->rgwOperand[2]);
+         i = ARPG_ScriptBattle(pScript->rgwOperand[0], !pScript->rgwOperand[2], wEventObjectID);
+         if (i < 0)
+         {
+            i = PAL_StartBattle(pScript->rgwOperand[0], !pScript->rgwOperand[2]);
+         }
 
          if (i == kBattleResultLost && pScript->rgwOperand[1] != 0)
          {
@@ -3433,7 +3456,14 @@ PAL_RunTriggerScript(
          // Restore the screen
          //
          PAL_ClearDialog(TRUE);
-         VIDEO_RestoreScreen(gpScreen);
+         if (ARPG_InScriptBattle())
+         {
+            PAL_MakeScene();   // there is no saved battle screen to go back to
+         }
+         else
+         {
+            VIDEO_RestoreScreen(gpScreen);
+         }
          VIDEO_UpdateScreen(NULL);
          wScriptEntry++;
          break;
