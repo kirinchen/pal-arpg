@@ -376,6 +376,14 @@ ARPG_StoryFrame(
    if (getenv("PAL_TEST_BOSS") != NULL && s_iTick == 30)
    {
       int iTeam = atoi(getenv("PAL_TEST_BOSS")), r, t0 = s_iTick;
+      if (getenv("PAL_TEST_ENEMY") != NULL)
+      {
+         //
+         // Show an enemy no object points at: lend it the team's first object
+         //
+         WORD w = gpGlobals->g.lprgEnemyTeam[iTeam].rgwEnemy[0];
+         gpGlobals->g.rgObject[w].enemy.wEnemyID = (WORD)atoi(getenv("PAL_TEST_ENEMY"));
+      }
       r = ARPG_ScriptBattle((WORD)iTeam, TRUE, 0);
       fprintf(stderr, "[boss] team=%d result=%d ticks=%d hp=%d level=%d\n", iTeam, r, s_iTick - t0,
          gpGlobals->g.PlayerRoles.rgwHP[gpGlobals->rgParty[0].wPlayerRole], gpGlobals->g.PlayerRoles.rgwLevel[0]);
