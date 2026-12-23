@@ -380,12 +380,24 @@ ARPG_StoryFrame(
       PAL_SaveGame(1, 1);
    }
 
+   if (getenv("PAL_TEST_VERBOSE") != NULL && s_iTick % 200 == 0)
+   {
+      fprintf(stderr, "[stat] t=%u attack=%d hp=%d/%d\n", (unsigned)SDL_GetTicks() / 1000,
+         PAL_GetPlayerAttackStrength(gpGlobals->rgParty[0].wPlayerRole),
+         gpGlobals->g.PlayerRoles.rgwHP[gpGlobals->rgParty[0].wPlayerRole],
+         gpGlobals->g.PlayerRoles.rgwMaxHP[gpGlobals->rgParty[0].wPlayerRole]);
+   }
+
    if (s_iScene != gpGlobals->wNumScene)
    {
       s_iScene = gpGlobals->wNumScene;
       s_iTarget = 0;
       if (s_rgVisit[s_iScene]++ == 0)
       {
+         if (getenv("PAL_TEST_SAVE") != NULL)
+         {
+            PAL_SaveGame(1000 + s_iScene, 1);   // one save per place
+         }
          s_nScene++;
          fprintf(stderr, "[story] t=%us new scene %d (total %d) party=%d level=%d cash=%u battles=%d\n",
             (unsigned)SDL_GetTicks() / 1000, s_iScene, s_nScene, gpGlobals->wMaxPartyMemberIndex + 1,
@@ -402,6 +414,12 @@ ARPG_StoryFrame(
    if (ARPG_NearestEnemy(&x, &y, &d))
    {
       s_iTarget = 0;
+      if (!ARPG_PlayerBusy() && d < 200 && s_iTick % 16 < 2)
+      {
+         // next spell, then cast it
+         g_InputState.dwKeyPress |= (s_iTick % 16 == 0) ? kKeyDefend : kKeyForce;
+         return;
+      }
       if (d <= 76)
       {
          g_InputState.dwKeyPress |= kKeySearch;
