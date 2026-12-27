@@ -298,6 +298,7 @@
     <ClCompile Include="..\adplug\mame_opls.cpp" />
     <ClCompile Include="..\adplug\nuked_opl.c" />
     <ClCompile Include="..\audio.c" />
+    <ClCompile Include="..\arpg.c" />
     <ClCompile Include="..\aviplay.c" />
     <ClCompile Include="..\battle.c" />
     <ClCompile Include="..\ending.c" />
@@ -569,6 +570,7 @@
     <ClInclude Include="..\adplug\nuked_opl.h" />
     <ClInclude Include="..\adplug\opltypes.h" />
     <ClInclude Include="..\ascii.h" />
+    <ClInclude Include="..\arpg.h" />
     <ClInclude Include="..\aviplay.h" />
     <ClInclude Include="..\battle.h" />
     <ClInclude Include="..\codepage.h" />

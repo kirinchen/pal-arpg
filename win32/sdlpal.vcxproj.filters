@@ -87,6 +87,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\arpg.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\battle.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -828,6 +831,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ascii.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\arpg.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\battle.h">

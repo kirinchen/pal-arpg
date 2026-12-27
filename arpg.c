@@ -1373,14 +1373,14 @@ UpdateFighters(
       if (f->iSwing > 0 && --f->iSwing == SWING_HIT_TICK)
       {
          BOOL  fAll = PAL_PlayerCanAttackAll(Role(i));
-         MOB  *near = NearestTo(FighterX(i), FighterY(i), &d);
+         MOB  *nearest = NearestTo(FighterX(i), FighterY(i), &d);
          AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwWeaponSound[Role(i)]);
          for (p = 0; p < MAX_PACKS; p++)
          {
             for (j = 0; g_rgPack[p].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
             {
                MOB *m = &g_rgPack[p].rgMob[j];
-               if (Alive(m) && (m == near || fAll) &&
+               if (Alive(m) && (m == nearest || fAll) &&
                   Dist(m->x, m->y, FighterX(i), FighterY(i)) <= PLAYER_REACH)
                {
                   PhysicalHit(&g_rgPack[p], m, i);
