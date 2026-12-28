@@ -299,6 +299,7 @@
     <ClCompile Include="..\adplug\nuked_opl.c" />
     <ClCompile Include="..\audio.c" />
     <ClCompile Include="..\arpg.c" />
+    <ClCompile Include="..\arpg_light.c" />
     <ClCompile Include="..\aviplay.c" />
     <ClCompile Include="..\battle.c" />
     <ClCompile Include="..\ending.c" />

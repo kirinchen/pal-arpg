@@ -383,6 +383,11 @@ PAL_KeyboardEventFilter(
    }Fake_Event;
    Fake_Event event = { lpEvent3->type, {lpEvent3->key.key, lpEvent3->key.mod} };
    Fake_Event *lpEvent = &event;
+   BOOL fRepeat = lpEvent3->type == SDL_EVENT_KEY_DOWN && lpEvent3->key.repeat;
+#elif SDL_VERSION_ATLEAST(2,0,0)
+   BOOL fRepeat = lpEvent->type == SDL_KEYDOWN && lpEvent->key.repeat;
+#else
+   BOOL fRepeat = FALSE;
 #endif
    if (lpEvent->type == SDL_KEYDOWN)
    {
@@ -410,6 +415,10 @@ PAL_KeyboardEventFilter(
       else if (lpEvent->key.keysym.sym == SDLK_p)
       {
          VIDEO_SaveScreenshot();
+      }
+      else if (lpEvent->key.keysym.sym == SDLK_l && !fRepeat)
+      {
+         ARPG_LightToggle();
       }
 #if PAL_HAS_GLSL
       else if (lpEvent->key.keysym.sym == SDLK_z)

@@ -121,6 +121,10 @@
 #            title shows which SDL_GPU driver is in use.
 #EnableGPU=0
 
+# ArpgLight: Real-time lights and shadows on the map. Press L during play to turn them on or off;
+#            the choice is kept here. EnableGPU has no effect while the fights are on the map.
+#ArpgLight=0
+
 # ScaleQuality: Indicates whether use bilinear filtering when stretching, only avilable when EnableGLSL=0
 #               In other case the shader handles it.
 #               With EnableGPU=1: 0 = nearest, 1 = bilinear, 2 = sharp bilinear (hard pixels of even

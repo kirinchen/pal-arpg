@@ -251,9 +251,10 @@ VIDEO_Startup(
 #if PAL_HAS_SDL_GPU
    //
    // The GLSL backend is built on OpenGL, so it keeps using the SDL renderer. So does
-   // any system where SDL_GPU cannot start.
+   // any system where SDL_GPU cannot start. The lights work on pixels that SDL_GPU keeps
+   // to itself, and they can be turned on at any time, so not with fights on the map.
    //
-   gfUseGPU = gConfig.fEnableGPU && !gConfig.fEnableGLSL && bScaleScreen && VIDEO_GPU_Init();
+   gfUseGPU = gConfig.fEnableGPU && !ARPG_Enabled() && !gConfig.fEnableGLSL && bScaleScreen && VIDEO_GPU_Init();
 #endif
 
    //
@@ -692,6 +693,7 @@ VIDEO_UpdateScreen(
    short           offset = 240 - 200;
    short           screenRealHeight = gpScreenReal->h;
    short           screenRealY = 0;
+   SDL_Surface    *lpScreen;
 
 #ifdef PAL_ARPG_TEST
    ARPG_TestDump();
@@ -712,6 +714,8 @@ VIDEO_UpdateScreen(
          return;
    }
 
+   lpScreen = ARPG_LightScreen(gpScreen);
+
    if (!bScaleScreen)
    {
       screenRealHeight -= offset;
@@ -725,7 +729,7 @@ VIDEO_UpdateScreen(
       dstrect.w = (WORD)((DWORD)(lpRect->w) * gpScreenReal->w / gpScreen->w);
       dstrect.h = (WORD)((DWORD)(lpRect->h) * screenRealHeight / gpScreen->h);
 
-      VIDEO_BlitToScreenReal(gpScreen, (SDL_Rect *)lpRect, &dstrect);
+      VIDEO_BlitToScreenReal(lpScreen, (SDL_Rect *)lpRect, &dstrect);
    }
    else if (g_wShakeTime != 0)
    {
@@ -751,7 +755,7 @@ VIDEO_UpdateScreen(
          dstrect.y = (screenRealY + g_wShakeLevel) * screenRealHeight / gpScreen->h;
       }
 
-      VIDEO_BlitToScreenReal(gpScreen, &srcrect, &dstrect);
+      VIDEO_BlitToScreenReal(lpScreen, &srcrect, &dstrect);
 
       if (g_wShakeTime & 1)
       {
@@ -780,7 +784,7 @@ VIDEO_UpdateScreen(
       dstrect.w = gpScreenReal->w;
       dstrect.h = screenRealHeight;
 
-      VIDEO_BlitToScreenReal(gpScreen, NULL, &dstrect);
+      VIDEO_BlitToScreenReal(lpScreen, NULL, &dstrect);
 
 #if SDL_MAJOR_VERSION == 1 && SDL_MINOR_VERSION <= 2
       dstrect.x = dstrect.y = 0;

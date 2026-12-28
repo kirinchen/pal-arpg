@@ -10,6 +10,8 @@
 //                    to check the story scripts rather than the balance
 //   PAL_TEST_LOAD    start from this save slot instead of a new game
 //   PAL_TEST_SAVE    save here (slot 1) every so many ticks
+//   PAL_TEST_DODGE   "1" = step away from an enemy that is winding up a blow;
+//                    "2" = also heal whoever is below 60%
 //   PAL_TEST_DIALOG  milliseconds before a dialog page is confirmed (1200)
 //
 #include "main.h"
@@ -452,10 +454,49 @@ ARPG_StoryFrame(
    if (ARPG_NearestEnemy(&x, &y, &d))
    {
       s_iTarget = 0;
-      if (!ARPG_PlayerBusy() && d < 200 && s_iTick % 16 < 2)
+      int tx, ty, iTimer;
+      if (getenv("PAL_TEST_DODGE") != NULL && ARPG_Threat(&tx, &ty, &iTimer))
+      {
+         //
+         // Of the four ways out, the one that ends farthest away
+         //
+         static const int rgStep[4][2] = { {-16, 8}, {-16, -8}, {16, -8}, {16, 8} };   // S W N E
+         int iBestDist = -1, k, iBestDir = kDirUnknown;
+         for (k = 0; k < 4; k++)
+         {
+            int n, cx = PX(), cy = PY(), di;
+            for (n = 0; n < 3 && !PAL_CheckObstacle(PAL_XY(cx + rgStep[k][0], cy + rgStep[k][1]), FALSE, 0); n++)
+            {
+               cx += rgStep[k][0];
+               cy += rgStep[k][1];
+            }
+            di = abs(cx - tx) + abs(cy - ty) * 2;
+            if (di > iBestDist)
+            {
+               iBestDist = di;
+               iBestDir = k;
+            }
+         }
+         g_InputState.dir = iBestDir;
+         return;
+      }
+      if (getenv("PAL_TEST_DODGE") != NULL && *getenv("PAL_TEST_DODGE") == '2' && ARPG_WantHeal() >= 0)
+      {
+         if (s_iTick % 2 == 0)
+         {
+            g_InputState.dwKeyPress |= ARPG_WantHeal() ? kKeyForce : kKeyDefend;
+            return;
+         }
+      }
+      else if (!ARPG_PlayerBusy() && d < 200 && s_iTick % 16 < 2)
       {
          // next spell, then cast it
          g_InputState.dwKeyPress |= (s_iTick % 16 == 0) ? kKeyDefend : kKeyForce;
+         return;
+      }
+      if (getenv("PAL_TEST_DODGE") != NULL && d < 130 && s_iTick % 14 > 10)
+      {
+         g_InputState.dir = (s_iTick / 14) % 4;   // keep moving around it
          return;
       }
       if (d <= 76)

@@ -18,7 +18,11 @@
 #include "arpg.h"
 #include <math.h>
 
+#ifdef PAL_ARPG_TEST
+#define MAX_PACKS          16
+#else
 #define MAX_PACKS          4
+#endif
 #define MAX_POPUPS         24
 #define MAX_FLIPPED        2048
 #define MAX_EFFECTS        24
@@ -1844,6 +1848,10 @@ UpdateMob(
          {
             MobHit(m);
          }
+         else
+         {
+            ARPG_LOG("t=%u dodged by member %d\n", (unsigned)SDL_GetTicks(), m->iTarget);
+         }
          m->state = kMobRecover;
          m->iTimer = 3;
          m->iCooldown = 10 + RandomLong(0, 6);
@@ -2536,6 +2544,28 @@ DrawEffects(
       x = fx->x - (fx->fScreen ? 0 : PAL_X(gpGlobals->viewport));
       y = fx->y - (fx->fScreen ? 0 : PAL_Y(gpGlobals->viewport));
       PAL_RLEBlitToSurface(lp, gpScreen, PAL_XY(x - PAL_RLEGetWidth(lp) / 2, y - PAL_RLEGetHeight(lp)));
+      ARPG_LightSpell(lp, x - PAL_RLEGetWidth(lp) / 2, y - PAL_RLEGetHeight(lp), y);
+   }
+}
+
+//
+// The leader's lantern, and the flash of each blade
+//
+static VOID
+AddLights(
+   VOID
+)
+{
+   int i;
+
+   ARPG_LightAdd(gpGlobals->rgParty[0].x, gpGlobals->rgParty[0].y, 135, 0.66f, 0.50f, 0.28f);
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      if (g_rgFighter[i].iSwing > 0 && g_rgFighter[i].iSwing <= SWING_HIT_TICK + 1)
+      {
+         float f = (g_rgFighter[i].iSwing - g_flAlpha + 1) / (SWING_HIT_TICK + 1);
+         ARPG_LightAdd(gpGlobals->rgParty[i].x, gpGlobals->rgParty[i].y, 90, 0.55f * f, 0.75f * f, 1.05f * f);
+      }
    }
 }
 
@@ -2551,6 +2581,8 @@ ARPG_DrawOverlay(
       return;
    }
    DrawEffects();
+   AddLights();
+   ARPG_LightCapture();
 
    for (i = 0; i < MAX_PACKS; i++)
    {
@@ -2642,6 +2674,207 @@ TestDir(
    return (iStuck > 2) ? RandomLong(0, 3) : dir;
 }
 
+//
+// For a bot that looks after the others: 1 = the selected spell heals,
+// 0 = it does not. -1 = nobody is below 60%, or no healing is known.
+//
+int
+ARPG_WantHeal(
+   VOID
+)
+{
+   LPPLAYERROLES r = &gpGlobals->g.PlayerRoles;
+   int i, j;
+   BOOL fHurt = FALSE, fKnown = FALSE;
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      fHurt |= Standing(i) && r->rgwHP[Role(i)] * 10 < r->rgwMaxHP[Role(i)] * 6;
+      for (j = 0; Standing(i) && j < MAX_PLAYER_MAGICS; j++)
+      {
+         fKnown |= r->rgwMagic[j][Role(i)] != 0 && IsHealSpell(r->rgwMagic[j][Role(i)]);
+      }
+   }
+   return (!fHurt || !fKnown || !SelectSpell(FALSE)) ? -1 : IsHealSpell(g_wSpell);
+}
+
+//
+// PAL_TEST_HORDE="team,team,...": enemies keep coming from all sides
+//
+static VOID
+TestHorde(
+   WORD       wEvent
+)
+{
+   static int  iTick;
+   const char *p = getenv("PAL_TEST_HORDE");
+   int         rgTeam[16], nTeam = 0, i, j;
+
+   if (p == NULL || ++iTick % 3 != 0)
+   {
+      return;
+   }
+   while (nTeam < 16 && p != NULL && *p != '\0')
+   {
+      rgTeam[nTeam++] = atoi(p);
+      p = strchr(p, ',');
+      p = (p != NULL) ? p + 1 : NULL;
+   }
+   for (i = 0; i < MAX_PACKS; i++)
+   {
+      if (!g_rgPack[i].fActive)
+      {
+         for (j = 0; j < 12; j++)
+         {
+            int x = PartyX() + RandomLong(-190, 190), y = PartyY() + RandomLong(-100, 100);
+            if (Dist(x, y, PartyX(), PartyY()) > 170 && !PAL_CheckObstacle(PAL_XY(x, y), FALSE, 0))
+            {
+               SpawnTeam(&g_rgPack[i], (WORD)rgTeam[RandomLong(0, nTeam - 1)], x, y);
+               g_rgPack[i].wEvent = wEvent;
+               g_rgPack[i].wVanish = 0;
+               g_rgPack[i].iExp = 0;
+               memset(g_rgPack[i].rgwEndScript, 0, sizeof(g_rgPack[i].rgwEndScript));
+               break;
+            }
+         }
+         break;
+      }
+   }
+}
+
+//
+// PAL_TEST_STAGE=<event>[:script in hex]: with the story bot, go straight to
+// the scene of that event object and run its script, party from
+// PAL_TEST_PARTY, start offset from PAL_TEST_FROM. For recording boss fights.
+// Returns TRUE when the scene has to be loaded.
+//
+static BOOL
+TestStage(
+   VOID
+)
+{
+   static int     iTick;
+   const char    *p = getenv("PAL_TEST_STAGE"), *q;
+   int            iEvent, i, j, n = 0, dx = 64, dy = 32, iLevel;
+   LPEVENTOBJECT  e;
+
+   if (p == NULL)
+   {
+      return FALSE;
+   }
+   iEvent = atoi(p);
+   e = &gpGlobals->g.lprgEventObject[iEvent - 1];
+   if (iTick >= 24)
+   {
+      TestHorde((WORD)iEvent);
+      return FALSE;
+   }
+   if (++iTick == 1)
+   {
+      if ((q = getenv("PAL_TEST_FROM")) != NULL)
+      {
+         sscanf(q, "%d,%d", &dx, &dy);
+      }
+      for (i = 0; !(gpGlobals->g.rgScene[i].wEventObjectIndex < iEvent &&
+         iEvent <= gpGlobals->g.rgScene[i + 1].wEventObjectIndex); i++);
+      if ((q = getenv("PAL_TEST_PARTY")) != NULL)
+      {
+         iLevel = strchr(q, ':') ? atoi(strchr(q, ':') + 1) : 1;
+         for (; *q >= '0' && *q <= '5'; q++, n++)
+         {
+            WORD w = *q - '0';
+            gpGlobals->rgParty[n].wPlayerRole = w;
+            while (gpGlobals->g.PlayerRoles.rgwLevel[w] < iLevel)
+            {
+               PAL_PlayerLevelUp(w, 1);
+            }
+            for (j = 0; w < 5 && j < gpGlobals->g.nLevelUpMagic; j++)
+            {
+               LEVELUPMAGIC m = gpGlobals->g.lprgLevelUpMagic[j].m[w];
+               if (m.wMagic != 0 && m.wLevel <= iLevel)
+               {
+                  PAL_AddMagic(w, m.wMagic);
+               }
+            }
+            gpGlobals->g.PlayerRoles.rgwHP[w] = gpGlobals->g.PlayerRoles.rgwMaxHP[w];
+            gpGlobals->g.PlayerRoles.rgwMP[w] = gpGlobals->g.PlayerRoles.rgwMaxMP[w];
+         }
+         gpGlobals->wMaxPartyMemberIndex = n - 1;
+         for (i = 0; i < 5; i++)   // the story may bring in the others
+         {
+            while (gpGlobals->g.PlayerRoles.rgwLevel[i] < iLevel)
+            {
+               PAL_PlayerLevelUp(i, 1);
+            }
+            gpGlobals->g.PlayerRoles.rgwHP[i] = gpGlobals->g.PlayerRoles.rgwMaxHP[i];
+            gpGlobals->g.PlayerRoles.rgwMP[i] = gpGlobals->g.PlayerRoles.rgwMaxMP[i];
+         }
+      }
+      for (i = 0; !(gpGlobals->g.rgScene[i].wEventObjectIndex < iEvent &&
+         iEvent <= gpGlobals->g.rgScene[i + 1].wEventObjectIndex); i++);
+      for (j = 0; j < MAX_PLAYABLE_PLAYER_ROLES; j++)
+      {
+         gpGlobals->rgTrail[j].x = e->x + dx;
+         gpGlobals->rgTrail[j].y = e->y + dy;
+      }
+      gpGlobals->wNumScene = i + 1;
+      gpGlobals->fEnteringScene = TRUE;
+      gpGlobals->wLayer = 0;
+      gpGlobals->fNeedToFadeIn = TRUE;
+      gpGlobals->fNightPalette = FALSE;
+      gpGlobals->viewport = PAL_XY(e->x + dx - PAL_X(gpGlobals->partyoffset),
+         e->y + dy - PAL_Y(gpGlobals->partyoffset));
+      gpGlobals->wPartyDirection = (dx > 0) ? (dy > 0 ? kDirWest : kDirSouth) : (dy > 0 ? kDirNorth : kDirEast);
+      PAL_SetLoadFlags(kLoadScene | kLoadPlayerSprite);
+      fprintf(stderr, "[stage] scene=%d event=%d at %d,%d state=%d\n", i + 1, iEvent, e->x, e->y, e->sState);
+      return TRUE;
+   }
+   if (iTick == 24)
+   {
+      WORD wScript = strchr(p, ':') ? (WORD)strtol(strchr(p, ':') + 1, NULL, 16) : e->wTriggerScript;
+      if (strstr(p, ":0") != NULL)
+      {
+         return FALSE;   // walking there sets it off
+      }
+      if (e->sState <= 0)
+      {
+         e->sState = 1;
+      }
+      fprintf(stderr, "[stage] t=%u script=%x\n", (unsigned)SDL_GetTicks(), wScript);
+      PAL_RunTriggerScript(wScript, (WORD)iEvent);
+      fprintf(stderr, "[stage] t=%u done\n", (unsigned)SDL_GetTicks());
+   }
+   return FALSE;
+}
+
+//
+// The enemy about to strike the leader, for a bot that steps out of the way.
+//
+BOOL
+ARPG_Threat(
+   int       *px,
+   int       *py,
+   int       *piTimer
+)
+{
+   int i, j;
+   for (i = 0; i < MAX_PACKS; i++)
+   {
+      for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
+      {
+         MOB *m = &g_rgPack[i].rgMob[j];
+         if (Alive(m) && m->state == kMobWindup && m->iTarget == 0 &&
+            Dist(m->x, m->y, PartyX(), PartyY()) <= ENEMY_HIT_REACH + 16)
+         {
+            *px = m->x;
+            *py = m->y;
+            *piTimer = m->iTimer;
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+
 BOOL
 ARPG_TestFrame(
    VOID
@@ -2653,6 +2886,10 @@ ARPG_TestFrame(
 
    if (ARPG_StoryActive())
    {
+      if (TestStage())
+      {
+         return TRUE;
+      }
       ARPG_StoryFrame();
       return FALSE;
    }
@@ -2762,6 +2999,32 @@ ARPG_TestPoll(
    static DWORD dwLastFrame;
    DWORD        t = SDL_GetTicks();
    const char  *p = getenv("PAL_TEST_MS");
+   static const char *pKey;
+   static BOOL  fKey;
+
+   //
+   // PAL_TEST_LIGHT_KEY=ms,ms,...: press L at these times, as a real key event
+   //
+   if (!fKey)
+   {
+      fKey = TRUE;
+      pKey = getenv("PAL_TEST_LIGHT_KEY");
+   }
+   if (pKey != NULL && t >= (DWORD)atoi(pKey))
+   {
+      SDL_Event e;
+      memset(&e, 0, sizeof(e));
+      e.type = SDL_KEYDOWN;
+#if SDL_VERSION_ATLEAST(3,0,0)
+      e.key.key = SDLK_l;
+#else
+      e.key.keysym.sym = SDLK_l;
+#endif
+      SDL_PushEvent(&e);
+      fprintf(stderr, "[light] key at %u\n", (unsigned)t);
+      pKey = strchr(pKey, ',');
+      pKey = pKey ? pKey + 1 : NULL;
+   }
 
    if (ARPG_StoryActive())
    {
@@ -2818,6 +3081,29 @@ ARPG_TestDump(
    }
    dwLast = t;
    snprintf(sz, sizeof(sz), "%s/%07u.bmp", p, (unsigned)t);
-   SDL_SaveBMP(gpScreen, sz);
+   if (ARPG_LightEnabled())
+   {
+      static Uint64 ull;
+      static int    n;
+      Uint64        q = SDL_GetPerformanceCounter();
+      ARPG_LightScreen(gpScreen);
+      ull += SDL_GetPerformanceCounter() - q;
+      if (++n % 500 == 0)
+      {
+         fprintf(stderr, "[light] %.2f ms per frame\n", ull * 1000.0 / SDL_GetPerformanceFrequency() / n);
+      }
+   }
+   SDL_SaveBMP(ARPG_LightScreen(gpScreen), sz);
+   if ((p = getenv("PAL_TEST_DUMP_REAL")) != NULL)   // what the window was last given
+   {
+      extern SDL_Surface *gpScreenReal;
+      snprintf(sz, sizeof(sz), "%s/%07u.bmp", p, (unsigned)t);
+      SDL_SaveBMP(gpScreenReal, sz);
+   }
+   if ((p = getenv("PAL_TEST_DUMP_OFF")) != NULL)   // the same frame without the lights
+   {
+      snprintf(sz, sizeof(sz), "%s/%07u.bmp", p, (unsigned)t);
+      SDL_SaveBMP(gpScreen, sz);
+   }
 }
 #endif

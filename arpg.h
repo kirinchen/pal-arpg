@@ -48,6 +48,16 @@ LPCBITMAPRLE ARPG_PartyFrame(int iMember, LPCBITMAPRLE lpDefault);
 VOID ARPG_AddSprites(VOID (*lpfnAdd)(LPCBITMAPRLE, int, int, int));
 VOID ARPG_DrawOverlay(VOID);
 
+// arpg_light.c
+BOOL ARPG_LightEnabled(VOID);
+VOID ARPG_LightToggle(VOID);
+VOID ARPG_LightBegin(VOID);
+VOID ARPG_LightActor(LPCBITMAPRLE lp, int x, int y, int iLayer);
+VOID ARPG_LightAdd(int x, int y, int iRadius, float r, float g, float b);
+VOID ARPG_LightSpell(LPCBITMAPRLE lp, int x, int y, int ybase);
+VOID ARPG_LightCapture(VOID);
+SDL_Surface *ARPG_LightScreen(SDL_Surface *lpScreen);
+
 // A battle started by a script (bosses, story fights), fought on the map.
 // Returns the battle result, or -1 if it must use the original battle screen.
 INT ARPG_ScriptBattle(WORD wEnemyTeam, BOOL fIsBoss, WORD wEventObjectID);
@@ -67,6 +77,8 @@ BOOL ARPG_StoryActive(VOID);
 VOID ARPG_StoryFrame(VOID);
 VOID ARPG_StoryPoll(VOID);
 BOOL ARPG_TestFrame(VOID);
+int ARPG_WantHeal(VOID);
+BOOL ARPG_Threat(int *px, int *py, int *piTimer);
 VOID ARPG_TestPoll(VOID);
 VOID ARPG_TestDump(VOID);
 #define ARPG_LOG(...) fprintf(stderr, "[arpg] " __VA_ARGS__)

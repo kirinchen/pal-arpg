@@ -212,6 +212,7 @@ PAL_AddSpriteWithCover(
 )
 {
    PAL_AddSpriteToDraw(lpSpriteFrame, x, y, iLayer);
+   ARPG_LightActor(lpSpriteFrame, x, y, iLayer);
    PAL_CalcCoverTiles(&g_rgSpriteToDraw[g_nSpriteToDraw - 1]);
 }
 
@@ -237,6 +238,7 @@ PAL_SceneDrawSprites(
    int i, x, y, vy;
 
    g_nSpriteToDraw = 0;
+   ARPG_LightBegin();
 
    //
    // Put all the sprites to be drawn into our array.
@@ -261,6 +263,10 @@ PAL_SceneDrawSprites(
       // Add it to our array
       //
       PAL_AddSpriteToDraw(lpBitmap,
+         gpGlobals->rgParty[i].x - PAL_RLEGetWidth(lpBitmap) / 2,
+         gpGlobals->rgParty[i].y + gpGlobals->wLayer + 10,
+         gpGlobals->wLayer + 6);
+      ARPG_LightActor(lpBitmap,
          gpGlobals->rgParty[i].x - PAL_RLEGetWidth(lpBitmap) / 2,
          gpGlobals->rgParty[i].y + gpGlobals->wLayer + 10,
          gpGlobals->wLayer + 6);
@@ -354,6 +360,7 @@ PAL_SceneDrawSprites(
       // Add it into the array
       //
       PAL_AddSpriteToDraw(lpFrame, x, y, lpEvtObj->sLayer * 8 + 2);
+      ARPG_LightActor(lpFrame, x, y, lpEvtObj->sLayer * 8 + 2);
 
       //
       // Calculate covering map tiles
