@@ -1430,7 +1430,7 @@ PAL_DialogWaitForKeyWithMaximumSeconds(
          break;
       }
 
-      if (g_InputState.dwKeyPress != 0)
+      if (g_InputState.dwKeyPress != 0 || ARPG_AutoConfirm(dwBeginningTicks))
       {
          break;
       }
@@ -1599,7 +1599,7 @@ TEXT_DisplayText(
                PAL_ClearKeyState();
                UTIL_Delay(g_TextLib.iDelayTime * 8);
                
-               if (g_InputState.dwKeyPress & (kKeySearch | kKeyMenu))
+               if ((g_InputState.dwKeyPress & (kKeySearch | kKeyMenu)) || ARPG_AutoActive())
                {
                   //
                   // User pressed a key to skip the dialog

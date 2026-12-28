@@ -71,14 +71,24 @@ VOID ARPG_EnemyEscape(VOID);
 // Position of the nearest living enemy on the map.
 BOOL ARPG_NearestEnemy(int *px, int *py, int *pDist);
 
+// arpg_bot.c: G lets the game play on by itself; any other input takes over.
+BOOL ARPG_AutoActive(VOID);
+VOID ARPG_AutoToggle(VOID);
+VOID ARPG_AutoStop(VOID);
+VOID ARPG_AutoReset(VOID);
+VOID ARPG_AutoFrame(VOID);
+VOID ARPG_AutoPoll(VOID);
+BOOL ARPG_AutoConfirm(DWORD dwSince);
+VOID ARPG_AutoSign(BOOL fMayDraw);
+int ARPG_WantHeal(VOID);
+BOOL ARPG_Threat(int *px, int *py, int *piTimer);
+
 #ifdef PAL_ARPG_TEST
 BOOL ARPG_TestActive(VOID);
 BOOL ARPG_StoryActive(VOID);
 VOID ARPG_StoryFrame(VOID);
 VOID ARPG_StoryPoll(VOID);
 BOOL ARPG_TestFrame(VOID);
-int ARPG_WantHeal(VOID);
-BOOL ARPG_Threat(int *px, int *py, int *piTimer);
 VOID ARPG_TestPoll(VOID);
 VOID ARPG_TestDump(VOID);
 #define ARPG_LOG(...) fprintf(stderr, "[arpg] " __VA_ARGS__)

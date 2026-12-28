@@ -90,6 +90,7 @@ PAL_GameMain(
          continue;
       }
 #endif
+      ARPG_AutoFrame();
 
       //
       // Run the main frame routine.

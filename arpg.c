@@ -2223,6 +2223,7 @@ ARPG_ScriptBattle(
          continue;
       }
 #endif
+      ARPG_AutoFrame();
       ScriptBattleFrame();
    }
 
@@ -2569,6 +2570,43 @@ AddLights(
    }
 }
 
+//
+// The sign in the corner while the game plays by itself, and what is under it
+//
+#define TAG_W   64
+#define TAG_H   20
+#define TAG_X   (320 - TAG_W)
+#define TAG_Y   2
+
+static BYTE   g_rgTagOff[TAG_W * TAG_H], g_rgTagOn[TAG_W * TAG_H];
+static BOOL   g_fTag, g_fTagKnown;
+
+static VOID
+TagCopy(
+   LPBYTE     lp,
+   BOOL       fToScreen
+)
+{
+   int y;
+   for (y = 0; y < TAG_H; y++)
+   {
+      LPBYTE p = (LPBYTE)gpScreen->pixels + (TAG_Y + y) * gpScreen->pitch + TAG_X;
+      memcpy(fToScreen ? p : lp + y * TAG_W, fToScreen ? lp + y * TAG_W : p, TAG_W);
+   }
+}
+
+static VOID
+DrawTag(
+   VOID
+)
+{
+   LPCWSTR lpsz = L"\u81EA\u52D5 G";   // "auto" and the key that ends it
+   TagCopy(g_rgTagOff, FALSE);
+   PAL_DrawText(lpsz, PAL_XY(314 - PAL_TextWidth(lpsz), 4), MENUITEM_COLOR, TRUE, FALSE, FALSE);
+   TagCopy(g_rgTagOn, FALSE);
+   g_fTag = g_fTagKnown = TRUE;
+}
+
 VOID
 ARPG_DrawOverlay(
    VOID
@@ -2632,6 +2670,101 @@ ARPG_DrawOverlay(
          PAL_RLEBlitToSurface(HealthBar(24), gpScreen, PAL_XY(4 + 77 * g_iSpellMember + 24, 160));
       }
    }
+
+   g_fTag = FALSE;
+   if (ARPG_AutoActive())
+   {
+      DrawTag();
+   }
+}
+
+//
+// Called while waiting for input. A dialog keeps the last picture of the map on
+// the screen, so the sign has to come and go without the map being drawn again.
+//
+VOID
+ARPG_AutoSign(
+   BOOL       fMayDraw
+)
+{
+   BYTE       b[TAG_W * TAG_H];
+   SDL_Rect   rect = { TAG_X, TAG_Y, TAG_W, TAG_H };
+
+   if (ARPG_AutoActive())
+   {
+      if (!fMayDraw || g_fTag)
+      {
+         return;
+      }
+      DrawTag();
+   }
+   else
+   {
+      if (!g_fTagKnown)
+      {
+         return;
+      }
+      TagCopy(b, FALSE);
+      if (memcmp(b, g_rgTagOn, sizeof(b)) != 0)
+      {
+         return;   // not there, or something else has been drawn over it
+      }
+      TagCopy(g_rgTagOff, TRUE);
+      g_fTag = FALSE;
+   }
+   VIDEO_UpdateScreen(&rect);
+}
+
+//
+// For a bot that looks after the others: 1 = the selected spell heals,
+// 0 = it does not. -1 = nobody is below 60%, or no healing is known.
+//
+int
+ARPG_WantHeal(
+   VOID
+)
+{
+   LPPLAYERROLES r = &gpGlobals->g.PlayerRoles;
+   int i, j;
+   BOOL fHurt = FALSE, fKnown = FALSE;
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+   {
+      fHurt |= Standing(i) && r->rgwHP[Role(i)] * 10 < r->rgwMaxHP[Role(i)] * 6;
+      for (j = 0; Standing(i) && j < MAX_PLAYER_MAGICS; j++)
+      {
+         fKnown |= r->rgwMagic[j][Role(i)] != 0 && IsHealSpell(r->rgwMagic[j][Role(i)]);
+      }
+   }
+   return (!fHurt || !fKnown || !SelectSpell(FALSE)) ? -1 : IsHealSpell(g_wSpell);
+}
+
+//
+// The enemy about to strike the leader, for a bot that steps out of the way.
+//
+BOOL
+ARPG_Threat(
+   int       *px,
+   int       *py,
+   int       *piTimer
+)
+{
+   int i, j;
+   for (i = 0; i < MAX_PACKS; i++)
+   {
+      for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
+      {
+         MOB *m = &g_rgPack[i].rgMob[j];
+         if (Alive(m) && m->state == kMobWindup && m->iTarget == 0 &&
+            Dist(m->x, m->y, PartyX(), PartyY()) <= ENEMY_HIT_REACH + 16)
+         {
+            *px = m->x;
+            *py = m->y;
+            *piTimer = m->iTimer;
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
 }
 
 #ifdef PAL_ARPG_TEST
@@ -2672,29 +2805,6 @@ TestDir(
    lx = PartyX();
    ly = PartyY();
    return (iStuck > 2) ? RandomLong(0, 3) : dir;
-}
-
-//
-// For a bot that looks after the others: 1 = the selected spell heals,
-// 0 = it does not. -1 = nobody is below 60%, or no healing is known.
-//
-int
-ARPG_WantHeal(
-   VOID
-)
-{
-   LPPLAYERROLES r = &gpGlobals->g.PlayerRoles;
-   int i, j;
-   BOOL fHurt = FALSE, fKnown = FALSE;
-   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
-   {
-      fHurt |= Standing(i) && r->rgwHP[Role(i)] * 10 < r->rgwMaxHP[Role(i)] * 6;
-      for (j = 0; Standing(i) && j < MAX_PLAYER_MAGICS; j++)
-      {
-         fKnown |= r->rgwMagic[j][Role(i)] != 0 && IsHealSpell(r->rgwMagic[j][Role(i)]);
-      }
-   }
-   return (!fHurt || !fKnown || !SelectSpell(FALSE)) ? -1 : IsHealSpell(g_wSpell);
 }
 
 //
@@ -2842,35 +2952,6 @@ TestStage(
       fprintf(stderr, "[stage] t=%u script=%x\n", (unsigned)SDL_GetTicks(), wScript);
       PAL_RunTriggerScript(wScript, (WORD)iEvent);
       fprintf(stderr, "[stage] t=%u done\n", (unsigned)SDL_GetTicks());
-   }
-   return FALSE;
-}
-
-//
-// The enemy about to strike the leader, for a bot that steps out of the way.
-//
-BOOL
-ARPG_Threat(
-   int       *px,
-   int       *py,
-   int       *piTimer
-)
-{
-   int i, j;
-   for (i = 0; i < MAX_PACKS; i++)
-   {
-      for (j = 0; g_rgPack[i].fActive && j < MAX_ENEMIES_IN_TEAM; j++)
-      {
-         MOB *m = &g_rgPack[i].rgMob[j];
-         if (Alive(m) && m->state == kMobWindup && m->iTarget == 0 &&
-            Dist(m->x, m->y, PartyX(), PartyY()) <= ENEMY_HIT_REACH + 16)
-         {
-            *px = m->x;
-            *py = m->y;
-            *piTimer = m->iTimer;
-            return TRUE;
-         }
-      }
    }
    return FALSE;
 }

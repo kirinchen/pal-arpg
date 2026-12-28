@@ -1,11 +1,13 @@
 /* -*- mode: c; tab-width: 4; c-basic-offset: 4; c-file-style: "linux" -*- */
 //
-// Story bot, only in PAL_ARPG_TEST builds: starts a new game and plays it by
-// walking to things, talking, picking up, going through doors and fighting.
+// Plays the game by itself: walks to things, talks, picks up, goes through doors
+// and fights. G turns it on and off; any other input takes over at once. It never
+// opens a menu or a shop, saves, or goes on after a defeat.
 //
 // This file is part of SDLPAL and distributed under the GNU GPL version 3
 // or later; see LICENSE.
 //
+// In PAL_ARPG_TEST builds it can also run unattended, from the start of the game:
 //   PAL_TEST_STORY   "1" = play; "god" = play with full HP and high attack,
 //                    to check the story scripts rather than the balance
 //   PAL_TEST_LOAD    start from this save slot instead of a new game
@@ -16,8 +18,6 @@
 //
 #include "main.h"
 #include "arpg.h"
-
-#ifdef PAL_ARPG_TEST
 
 #define GW         128
 #define GH         256
@@ -34,8 +34,14 @@ static BOOL   s_fWait;
 static BOOL   s_fRides;     // plan with lily pads; they move, so a plan can be wrong
 static int    s_iItemNth;
 static int    s_iItem;       // quest item to use on the target
-static int    s_iLast, s_iTarget, s_iAge, s_iScene, s_iTick, s_nScene, s_nBattle;
+static int    s_iLast, s_iTarget, s_iAge, s_iScene, s_iTick;
+#ifdef PAL_ARPG_TEST
+static int    s_nScene, s_nBattle;
+#endif
 
+static BOOL   s_fAuto;
+
+#ifdef PAL_ARPG_TEST
 BOOL
 ARPG_StoryActive(
    VOID
@@ -59,6 +65,124 @@ Tank(
 )
 {
    return ARPG_StoryActive() && !strcmp(getenv("PAL_TEST_STORY"), "hp");
+}
+#endif
+
+BOOL
+ARPG_AutoActive(
+   VOID
+)
+{
+#ifdef PAL_ARPG_TEST
+   if (ARPG_StoryActive())
+   {
+      return TRUE;
+   }
+#endif
+   return s_fAuto;
+}
+
+VOID
+ARPG_AutoStop(
+   VOID
+)
+{
+   if (s_fAuto)
+   {
+      s_fAuto = FALSE;
+      g_InputState.dir = kDirUnknown;   // whatever it was about to do
+      g_InputState.dwKeyPress = 0;
+   }
+}
+
+VOID
+ARPG_AutoToggle(
+   VOID
+)
+{
+   if (s_fAuto)
+   {
+      ARPG_AutoStop();
+   }
+   else if (ARPG_Enabled() && gpGlobals->fInMainGame)
+   {
+      s_fAuto = TRUE;
+      s_iTarget = 0;
+      s_fWait = FALSE;
+   }
+}
+
+//
+// Another game was started or loaded: what was tried there means nothing here
+//
+VOID
+ARPG_AutoReset(
+   VOID
+)
+{
+   ARPG_AutoStop();
+   memset(s_rgTries, 0, sizeof(s_rgTries));
+   memset(s_rgTotal, 0, sizeof(s_rgTotal));
+   memset(s_rgScript, 0, sizeof(s_rgScript));
+   memset(s_rgVisit, 0, sizeof(s_rgVisit));
+   memset(s_rgUsed, 0, sizeof(s_rgUsed));
+   s_iTarget = s_iLast = s_iItem = s_iItemNth = s_iAge = s_iScene = 0;
+   s_fWait = FALSE;
+}
+
+//
+// A dialog or picture has been waiting for a key since dwSince: go on?
+//
+BOOL
+ARPG_AutoConfirm(
+   DWORD      dwSince
+)
+{
+   DWORD dwWait = 900;
+#ifdef PAL_ARPG_TEST
+   if (getenv("PAL_TEST_DIALOG") != NULL)
+   {
+      dwWait = atoi(getenv("PAL_TEST_DIALOG"));
+   }
+#endif
+   ARPG_AutoSign(TRUE);
+   return ARPG_AutoActive() && SDL_GetTicks() - dwSince > dwWait;
+}
+
+//
+// Called whenever input is polled: a few story fights use the original battle screen
+//
+VOID
+ARPG_AutoPoll(
+   VOID
+)
+{
+   static DWORD dwLast;
+   ARPG_AutoSign(FALSE);
+   if (s_fAuto && gpGlobals->fInBattle)
+   {
+      g_InputState.dir = kDirUnknown;   // or the menu moves to spells
+      if (SDL_GetTicks() - dwLast > 250)
+      {
+         dwLast = SDL_GetTicks();
+         g_InputState.dwKeyPress |= kKeySearch;
+      }
+   }
+}
+
+// 0 = stand and fight, 1 = step out of the way of a blow, 2 = and heal
+static int
+Care(
+   VOID
+)
+{
+#ifdef PAL_ARPG_TEST
+   if (ARPG_StoryActive())
+   {
+      return getenv("PAL_TEST_DODGE") ? atoi(getenv("PAL_TEST_DODGE")) : 0;
+   }
+#endif
+   return 2;
 }
 
 static int PX(VOID) { return PAL_X(gpGlobals->viewport) + PAL_X(gpGlobals->partyoffset); }
@@ -362,8 +486,8 @@ Goal(
    return best;
 }
 
-VOID
-ARPG_StoryFrame(
+static VOID
+PlayFrame(
    VOID
 )
 {
@@ -372,6 +496,7 @@ ARPG_StoryFrame(
    s_iTick++;
    g_InputState.dir = kDirUnknown;
 
+#ifdef PAL_ARPG_TEST
    //
    // PAL_TEST_BOSS=<enemy team>: fight it right here as a boss, report, quit
    //
@@ -428,12 +553,15 @@ ARPG_StoryFrame(
          gpGlobals->g.PlayerRoles.rgwMaxHP[gpGlobals->rgParty[0].wPlayerRole]);
    }
 
+#endif
+
    if (s_iScene != gpGlobals->wNumScene)
    {
       s_iScene = gpGlobals->wNumScene;
       s_iTarget = 0;
       if (s_rgVisit[s_iScene]++ == 0)
       {
+#ifdef PAL_ARPG_TEST
          if (getenv("PAL_TEST_SAVE") != NULL)
          {
             PAL_SaveGame(1000 + s_iScene, 1);   // one save per place
@@ -442,6 +570,7 @@ ARPG_StoryFrame(
          fprintf(stderr, "[story] t=%us new scene %d (total %d) party=%d level=%d cash=%u battles=%d\n",
             (unsigned)SDL_GetTicks() / 1000, s_iScene, s_nScene, gpGlobals->wMaxPartyMemberIndex + 1,
             gpGlobals->g.PlayerRoles.rgwLevel[0], (unsigned)gpGlobals->dwCash, s_nBattle);
+#endif
       }
    }
 
@@ -455,7 +584,7 @@ ARPG_StoryFrame(
    {
       s_iTarget = 0;
       int tx, ty, iTimer;
-      if (getenv("PAL_TEST_DODGE") != NULL && ARPG_Threat(&tx, &ty, &iTimer))
+      if (Care() >= 1 && ARPG_Threat(&tx, &ty, &iTimer))
       {
          //
          // Of the four ways out, the one that ends farthest away
@@ -480,7 +609,7 @@ ARPG_StoryFrame(
          g_InputState.dir = iBestDir;
          return;
       }
-      if (getenv("PAL_TEST_DODGE") != NULL && *getenv("PAL_TEST_DODGE") == '2' && ARPG_WantHeal() >= 0)
+      if (Care() == 2 && ARPG_WantHeal() >= 0)
       {
          if (s_iTick % 2 == 0)
          {
@@ -494,7 +623,7 @@ ARPG_StoryFrame(
          g_InputState.dwKeyPress |= (s_iTick % 16 == 0) ? kKeyDefend : kKeyForce;
          return;
       }
-      if (getenv("PAL_TEST_DODGE") != NULL && d < 130 && s_iTick % 14 > 10)
+      if (Care() >= 1 && d < 130 && s_iTick % 14 > 10)
       {
          g_InputState.dir = (s_iTick / 14) % 4;   // keep moving around it
          return;
@@ -530,10 +659,12 @@ ARPG_StoryFrame(
    }
    Flood();
 
+#ifdef PAL_ARPG_TEST
    if (getenv("PAL_TEST_VERBOSE") != NULL && *getenv("PAL_TEST_VERBOSE") == '2')
    {
       fprintf(stderr, "[step] %d at %d,%d target=%d\n", s_iTick, PX(), PY(), s_iTarget);
    }
+#endif
 
    if (s_iTarget != 0)
    {
@@ -616,11 +747,13 @@ ARPG_StoryFrame(
       }
       s_iTarget = s_iLast = iBest;
       s_iAge = 0;
+#ifdef PAL_ARPG_TEST
       if (iBest != 0 && getenv("PAL_TEST_VERBOSE") != NULL)
       {
          fprintf(stderr, "[bot] t=%u scene=%d ev=%d script=%x tries=%d total=%d score=%d\n", (unsigned)SDL_GetTicks() / 1000,
             s_iScene, iBest, s_rgScript[iBest], s_rgTries[iBest], s_rgTotal[iBest], iBestScore);
       }
+#endif
       if (iBest == 0)
       {
          g_InputState.dir = (s_iTick / 5 % 3) ? RandomLong(0, 3) : kDirUnknown;
@@ -642,7 +775,9 @@ ARPG_StoryFrame(
          s_rgTotal[s_iTarget]++;
          if (s_iItem != 0)
          {
+#ifdef PAL_ARPG_TEST
             fprintf(stderr, "[story] t=%us uses item %d on event %d\n", (unsigned)SDL_GetTicks() / 1000, s_iItem, s_iTarget);
+#endif
             s_rgUsed[s_iTarget]++;
             gpGlobals->wPartyDirection = dir;
             gpGlobals->g.rgObject[s_iItem].item.wScriptOnUse =
@@ -688,9 +823,33 @@ ARPG_StoryFrame(
    }
 }
 
+VOID
+ARPG_AutoFrame(
+   VOID
+)
+{
+   if (s_fAuto && !gpGlobals->fEnteringScene)
+   {
+      PlayFrame();
+      if (!ARPG_InCombat())
+      {
+         g_InputState.dwKeyPress &= ~(kKeyForce | kKeyDefend);   // these open menus then
+      }
+   }
+}
+
+#ifdef PAL_ARPG_TEST
+VOID
+ARPG_StoryFrame(
+   VOID
+)
+{
+   PlayFrame();
+}
+
 //
-// Called whenever input is polled: confirms dialogs, fights in the original
-// battle screen, gets out of menus.
+// Called whenever input is polled: fights in the original battle screen, and
+// presses a key if nothing has moved for long.
 //
 VOID
 ARPG_StoryPoll(
@@ -755,8 +914,12 @@ ARPG_StoryPoll(
       SDL_SaveBMP(gpScreen, sz);
       fprintf(stderr, "[story] t=%us stalled in scene %d at %d,%d target=%d\n", (unsigned)t / 1000, s_iScene, PX(), PY(), s_iLast);
    }
-   if (t - dwLast > dwWait && (int)(t - dwNext) > 0)
+   if (t - dwLast > (fBattle ? dwWait : s_iScene ? 120000 : 30000) && (int)(t - dwNext) > 0)
    {
+      if (!fBattle)
+      {
+         fprintf(stderr, "[story] t=%us had to press a key in scene %d\n", (unsigned)t / 1000, s_iScene);
+      }
       dwNext = t + (fBattle ? 250 : dwWait);
       //
       // Mostly confirm; now and then cancel, to leave shops

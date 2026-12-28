@@ -212,6 +212,7 @@ PAL_KeyDown(
 
    if (!fRepeat)
    {
+      ARPG_AutoStop();
       if (key & kKeyDown)
       {
          iCurrDir = kDirSouth;
@@ -420,6 +421,10 @@ PAL_KeyboardEventFilter(
       {
          ARPG_LightToggle();
       }
+      else if (lpEvent->key.keysym.sym == SDLK_g && !fRepeat)
+      {
+         ARPG_AutoToggle();
+      }
 #if PAL_HAS_GLSL
       else if (lpEvent->key.keysym.sym == SDLK_z)
       {
@@ -496,6 +501,7 @@ PAL_MouseEventFilter(
    switch (lpEvent->type)
    {
    case SDL_MOUSEBUTTONDOWN:
+      ARPG_AutoStop();
       lastPressButtonTime = SDL_GetTicks();
       lastPressx = lpEvent->button.x;
       lastPressy = lpEvent->button.y;
@@ -737,6 +743,7 @@ PAL_JoystickEventFilter(
    }
 
    case SDL_JOYBUTTONDOWN:
+      ARPG_AutoStop();
       //
       // Pressed the joystick button
       //
@@ -804,6 +811,9 @@ VOID
    }
 
    if (newDir != lastAxisDir) {
+      if (newDir != kDirUnknown) {
+         ARPG_AutoStop();
+      }
       if (lastAxisDir != kDirUnknown) {
          g_InputState.dwKeyPress &= ~dirToKey[lastAxisDir];
       }
@@ -1417,6 +1427,7 @@ PAL_ProcessEvent(
 #if PAL_HAS_TOUCH
    PAL_TouchRepeatCheck();
 #endif
+   ARPG_AutoPoll();
 #ifdef PAL_ARPG_TEST
    ARPG_TestPoll();
 #endif

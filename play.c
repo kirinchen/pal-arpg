@@ -672,7 +672,7 @@ PAL_WaitForKeyInternal(
 
 --*/
 {
-   DWORD     dwTimeOut = SDL_GetTicks() + wTimeOut;
+   DWORD     dwBegin = SDL_GetTicks(), dwTimeOut = dwBegin + wTimeOut;
 
    PAL_ClearKeyState();
 
@@ -681,7 +681,7 @@ PAL_WaitForKeyInternal(
       UTIL_Delay(5);
 
       if (g_InputState.dwKeyPress && fAllowAnyKey
-         || g_InputState.dwKeyPress & (kKeySearch | kKeyMenu))
+         || g_InputState.dwKeyPress & (kKeySearch | kKeyMenu) || ARPG_AutoConfirm(dwBegin))
       {
          break;
       }

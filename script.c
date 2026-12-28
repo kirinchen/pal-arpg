@@ -1160,7 +1160,10 @@ PAL_InterpretInstruction(
       //
       PAL_MakeScene();
       VIDEO_UpdateScreen(NULL);
-      PAL_BuyMenu(pScript->rgwOperand[0]);
+      if (!ARPG_AutoActive())   // it does not spend the player's money
+      {
+         PAL_BuyMenu(pScript->rgwOperand[0]);
+      }
       break;
 
    case 0x0027:
@@ -1169,7 +1172,10 @@ PAL_InterpretInstruction(
       //
       PAL_MakeScene();
       VIDEO_UpdateScreen(NULL);
-      PAL_SellMenu();
+      if (!ARPG_AutoActive())
+      {
+         PAL_SellMenu();
+      }
       break;
 
    case 0x0028:
@@ -1769,6 +1775,8 @@ PAL_InterpretInstruction(
       //
       // Fade the screen to red color (game over)
       //
+      ARPG_AutoStop();
+      ARPG_AutoSign(FALSE);
       PAL_FadeToRed();
       break;
 
@@ -3402,7 +3410,7 @@ PAL_RunTriggerScript(
          //
          PAL_ClearDialog(FALSE);
 
-         if (!PAL_ConfirmMenu())
+         if (!ARPG_AutoActive() && !PAL_ConfirmMenu())
          {
             wScriptEntry = pScript->rgwOperand[0];
          }

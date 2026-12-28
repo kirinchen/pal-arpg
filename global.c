@@ -931,6 +931,7 @@ PAL_InitGameData(
 --*/
 {
    PAL_InitGlobalGameData();
+   ARPG_AutoReset();
 
    gpGlobals->bCurrentSaveSlot = (BYTE)iSaveSlot;
 

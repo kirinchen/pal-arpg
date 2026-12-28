@@ -360,13 +360,6 @@ PAL_ConfirmMenu(
 {
    WORD wItems[2] = { CONFIRMMENU_LABEL_NO, CONFIRMMENU_LABEL_YES };
    WORD wReturnValue = PAL_SelectionMenu(2, 0, wItems);
-#ifdef PAL_ARPG_TEST
-   if (ARPG_StoryActive())
-   {
-      return TRUE;   // the story bot always says yes
-   }
-#endif
-
    return (wReturnValue == MENUITEM_VALUE_CANCELLED || wReturnValue == 0) ? FALSE : TRUE;
 }
 
